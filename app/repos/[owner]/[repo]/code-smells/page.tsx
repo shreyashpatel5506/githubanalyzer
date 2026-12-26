@@ -75,13 +75,15 @@ export default function CodeSmellsPage() {
             let attempts = 0;
             const poll = async () => {
                 attempts++;
-                const statusRes = await fetch(`/api/scan/history?scanId=${scanId}`);
-                const statusData = await statusRes.json();
-                const scan = statusData.scans?.[0];
+                // One failed check must not leave the page stuck on "Scanning".
+                const statusData = await fetch(`/api/scan/history?scanId=${scanId}`)
+                    .then((statusRes) => statusRes.json())
+                    .catch(() => null);
+                const scan = statusData?.scans?.[0];
 
                 if (scan?.status === "completed") {
                     setScanStatus("Scan complete! Loading results...");
-                    await loadSmells();
+                    await loadSmells().catch((err) => console.error(err));
                     setScanning(false);
                     setScanStatus(null);
                 } else if (scan?.status === "failed") {
@@ -171,7 +173,7 @@ export default function CodeSmellsPage() {
                         <div>
                             <h1 className="text-4xl font-bold text-gray-900 dark:text-white mb-2">Code Smells Analysis</h1>
                             <p className="text-gray-500 dark:text-gray-400">
-                                {scanning ? scanStatus : `Detected ${smells.length} code smell(s)`}
+                                {scanStatus ?? `Detected ${smells.length} code smell(s)`}
                             </p>
                         </div>
                         <div className="flex gap-3">

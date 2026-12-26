@@ -1,37 +1,34 @@
-import { cookies, headers } from 'next/headers';
+import { cookies } from 'next/headers';
+import { createClient } from '@/lib/supabase/server';
+import { SESSION_COOKIE, verifySession, type SessionUser } from './session-token';
 
-export type SessionUser = {
-    userId: string;
-    email?: string;
-    fullName?: string;
-    avatarUrl?: string;
-};
+export type { SessionUser };
 
-function readString(value: unknown): string | undefined {
-    if (typeof value !== 'string') return undefined;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-}
-
-async function getUserFromCustomSession(): Promise<SessionUser | null> {
-    const [cookieStore, headerStore] = await Promise.all([cookies(), headers()]);
-
-    const headerUserId = readString(headerStore.get('x-user-id'));
-    const cookieUserId = readString(cookieStore.get('cc_user_id')?.value);
-    const userId = headerUserId || cookieUserId;
-
-    if (!userId) return null;
-
-    return {
-        userId,
-        email: readString(headerStore.get('x-user-email')) || readString(cookieStore.get('cc_user_email')?.value),
-        fullName: readString(headerStore.get('x-user-name')) || readString(cookieStore.get('cc_user_name')?.value),
-        avatarUrl: readString(headerStore.get('x-user-avatar')) || readString(cookieStore.get('cc_user_avatar')?.value),
-    };
-}
-
+/**
+ * Returns the signed-in user from a verified source only: our signed session
+ * cookie, or the Supabase session (which keeps users signed in who logged in
+ * before signed cookies existed). Request headers are never an identity.
+ */
 export async function getSessionUser(): Promise<SessionUser | null> {
-    const fromCustomSession = await getUserFromCustomSession();
-    if (fromCustomSession) return fromCustomSession;
-    return null;
+    const cookieStore = await cookies();
+    const session = verifySession(cookieStore.get(SESSION_COOKIE)?.value);
+    if (session) return session;
+
+    const hasSupabaseSession = cookieStore.getAll().some(({ name }) => /^sb-.+-auth-token/.test(name));
+    if (!hasSupabaseSession) return null;
+
+    try {
+        const supabase = await createClient();
+        const { data, error } = await supabase.auth.getUser();
+        if (error || !data.user) return null;
+        const { id, email, user_metadata: meta } = data.user;
+        return {
+            userId: id,
+            email: email || undefined,
+            fullName: meta?.full_name || meta?.user_name || undefined,
+            avatarUrl: meta?.avatar_url || undefined,
+        };
+    } catch {
+        return null;
+    }
 }

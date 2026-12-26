@@ -93,6 +93,8 @@ export async function GET(req: Request) {
       options: {
         redirectTo,
         scopes: 'read:user user:email repo',
+        // Without this, GitHub silently signs in the account the browser used last.
+        queryParams: { prompt: 'select_account' },
       },
     });
 

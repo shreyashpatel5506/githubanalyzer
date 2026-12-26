@@ -2,19 +2,31 @@ import { createAdminClient } from './supabase'
 
 const GITHUB_API = "https://api.github.com"
 
+export class RepositoryLookupError extends Error {
+    constructor(message: string, public status: number) {
+        super(message)
+    }
+}
+
 export async function upsertRepository(owner: string, name: string, token?: string) {
     const supabase = createAdminClient()
-    const headers: any = {
+    const headers: Record<string, string> = {
         "Accept": "application/vnd.github.v3+json",
         "User-Agent": "claritycode-ai"
     }
     if (token) headers["Authorization"] = `Bearer ${token}`
 
     // 1. Fetch latest details from GitHub
-    const res = await fetch(`${GITHUB_API}/repos/${owner}/${name}`, { headers })
+    const res = await fetch(`${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`, { headers })
 
     if (!res.ok) {
-        throw new Error(`GitHub Repo not found: ${owner}/${name}`)
+        const limited = res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')
+        throw new RepositoryLookupError(
+            limited ? 'GitHub is limiting requests right now. Please sign in or try again in a few minutes.'
+                : res.status === 404 ? `Repository ${owner}/${name} was not found, or you do not have access to it.`
+                    : 'GitHub could not be reached. Please try again.',
+            limited ? 429 : res.status === 404 ? 404 : 502
+        )
     }
 
     const repo = await res.json()

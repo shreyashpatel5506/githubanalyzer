@@ -10,6 +10,7 @@ import {
     AlertCircle,
     CheckCircle2
 } from "lucide-react";
+import { errorMessage } from "@/app/lib/errors";
 
 interface RepoScanTriggerProps {
     onScanStart?: (scanId: string) => void;
@@ -26,15 +27,14 @@ export default function RepoScanTrigger({ onScanStart }: RepoScanTriggerProps) {
         setSuccess(null);
 
         // Parse GitHub URL
-        const match = repoUrl.match(/github\.com\/([^\/]+)\/([^\/]+)/);
+        const match = repoUrl.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/)?([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?(?:[/?#].*)?$/);
         if (!match) {
             setError("Please enter a valid GitHub repository URL");
             return;
         }
 
         const [, owner, repo] = match;
-        const repoName = repo.replace(".git", "");
-        const repoFullName = `${owner}/${repoName}`;
+        const repoFullName = `${owner}/${repo}`;
 
         setLoading(true);
 
@@ -63,8 +63,8 @@ export default function RepoScanTrigger({ onScanStart }: RepoScanTriggerProps) {
             }
 
             setRepoUrl("");
-        } catch (err: any) {
-            setError(err.message || "Something went wrong. Please try again.");
+        } catch (err: unknown) {
+            setError(errorMessage(err, "Something went wrong. Please try again."));
         } finally {
             setLoading(false);
         }

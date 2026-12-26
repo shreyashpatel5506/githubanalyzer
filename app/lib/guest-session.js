@@ -4,7 +4,13 @@
  */
 import jwt from 'jsonwebtoken';
 import { v4 as uuidv4 } from 'uuid';
-const JWT_SECRET = process.env.SESSION_BOOTSTRAP_TOKEN || 'fallback-secret-key';
+/** No default value: a known key would let anyone forge guest tokens. */
+function guestSecret() {
+    const secret = process.env.SESSION_BOOTSTRAP_TOKEN;
+    if (!secret)
+        throw new Error('SESSION_BOOTSTRAP_TOKEN is not configured');
+    return secret;
+}
 const TOKEN_EXPIRY_HOURS = 24;
 /**
  * Create a new guest session token
@@ -20,7 +26,7 @@ export function createGuestSession(email) {
         createdAt: now,
         expiresAt,
     };
-    const token = jwt.sign(payload, JWT_SECRET, {
+    const token = jwt.sign(payload, guestSecret(), {
         algorithm: 'HS256',
         expiresIn: `${TOKEN_EXPIRY_HOURS}h`,
     });
@@ -36,7 +42,7 @@ export function createGuestSession(email) {
  */
 export function verifyGuestSession(token) {
     try {
-        const decoded = jwt.verify(token, JWT_SECRET, {
+        const decoded = jwt.verify(token, guestSecret(), {
             algorithms: ['HS256'],
         });
         return decoded;
@@ -92,7 +98,7 @@ export function createClaimToken(guestId, email) {
         type: 'guest-claim',
         createdAt: Math.floor(Date.now() / 1000),
     };
-    return jwt.sign(payload, JWT_SECRET, {
+    return jwt.sign(payload, guestSecret(), {
         algorithm: 'HS256',
         expiresIn: '24h',
     });
@@ -102,7 +108,7 @@ export function createClaimToken(guestId, email) {
  */
 export function verifyClaimToken(token) {
     try {
-        const decoded = jwt.verify(token, JWT_SECRET, {
+        const decoded = jwt.verify(token, guestSecret(), {
             algorithms: ['HS256'],
         });
         if (decoded.type !== 'guest-claim') {

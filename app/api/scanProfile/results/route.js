@@ -11,8 +11,8 @@ import { resolveUserPlan } from '@/app/lib/entitlements';
 export async function GET(req) {
     try {
         const searchParams = req.nextUrl.searchParams;
-        const page = parseInt(searchParams.get('page') || '1');
-        const limit = Math.min(parseInt(searchParams.get('limit') || '10'), 50);
+        const page = Math.max(1, parseInt(searchParams.get('page') || '1') || 1);
+        const limit = Math.min(Math.max(1, parseInt(searchParams.get('limit') || '10') || 10), 50);
         let userId = null;
         let guestId = null;
         let userPlan = 'free';
@@ -50,7 +50,6 @@ export async function GET(req) {
         github_user_id,
         username,
         profile_metadata,
-        profile_scan_result,
         last_scanned_at,
         created_at,
         scanned_repositories(count)
@@ -84,20 +83,10 @@ export async function GET(req) {
                 created_at: scan.created_at,
                 repo_count: ((_b = (_a = scan.scanned_repositories) === null || _a === void 0 ? void 0 : _a[0]) === null || _b === void 0 ? void 0 : _b.count) || 0,
             };
-            // Parse profile_scan_result
-            const scanResult = scan.profile_scan_result || {};
-            if (scanResult.stats) {
-                baseResult.contribution_stats = {
-                    commits: scanResult.stats.commits || 0,
-                    pullRequests: scanResult.stats.pullRequests || 0,
-                    issues: scanResult.stats.issues || 0,
-                };
-            }
             // Set visibility based on plan
             if (userId) {
                 // Full results for authenticated users
                 baseResult.profile_metadata = scan.profile_metadata;
-                baseResult.profile_scan_result = scan.profile_scan_result;
                 baseResult.plan_visibility = 'full';
             }
             else if (guestId) {

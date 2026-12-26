@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Layout from "@/app/components/Layout";
+import { errorMessage } from "@/app/lib/errors";
 import { useParams } from "next/navigation";
 import { FileText, Copy, GitPullRequest, Check } from "lucide-react";
 import Link from "next/link";
@@ -56,8 +57,8 @@ export default function ReadmePage() {
             } else {
                 alert(data.error || "Failed to generate README");
             }
-        } catch (err: any) {
-            alert(err.message);
+        } catch (err: unknown) {
+            alert(errorMessage(err));
         } finally {
             setGenerating(false);
         }
@@ -87,8 +88,8 @@ export default function ReadmePage() {
             } else {
                 alert(data.error || "Failed to create PR");
             }
-        } catch (err: any) {
-            alert(err.message);
+        } catch (err: unknown) {
+            alert(errorMessage(err));
         } finally {
             setCreatingPR(false);
         }

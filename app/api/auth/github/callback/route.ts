@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { ensureProfile } from '@/app/lib/profile-server';
+import { LEGACY_COOKIES, SESSION_COOKIE, sessionCookieOptions, signSession } from '@/app/lib/session-token';
 import { createAdminClient } from '@/app/lib/supabase';
-
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 7;
 
 function appUrl(reqUrl: string): string {
   const requestOrigin = new URL(reqUrl).origin;
@@ -74,13 +74,11 @@ export async function GET(req: Request) {
       'User';
     const avatarUrl = user.user_metadata?.avatar_url as string | undefined;
 
-    const providerToken =
-      exchangeData?.session?.provider_token ||
-      exchangeData?.session?.access_token ||
-      null;
+    const sessionUser = { userId: user.id, email, fullName, avatarUrl };
+    const providerToken = exchangeData?.session?.provider_token || null;
 
     const identities = Array.isArray(user.identities) ? user.identities : [];
-    const githubIdentity = identities.find((identity: any) => identity?.provider === 'github') as any;
+    const githubIdentity = identities.find(({ provider }) => provider === 'github');
     const githubUserId = githubIdentity?.id || githubIdentity?.identity_id || null;
     const githubUsername =
       (user.user_metadata?.user_name as string | undefined) ||
@@ -88,10 +86,12 @@ export async function GET(req: Request) {
       (user.user_metadata?.name as string | undefined) ||
       email.split('@')[0];
 
-    if (providerToken && githubUserId && githubUsername) {
-      try {
-        const admin = createAdminClient();
-        await admin.from('github_identities').upsert(
+    // The token row references the profile, so the profile must exist first.
+    try {
+      const admin = createAdminClient();
+      await ensureProfile(sessionUser, admin);
+      if (providerToken && githubUserId && githubUsername) {
+        const { error } = await admin.from('github_identities').upsert(
           {
             user_id: user.id,
             github_user_id: String(githubUserId),
@@ -102,46 +102,17 @@ export async function GET(req: Request) {
           },
           { onConflict: 'github_user_id' },
         );
-      } catch {
-        // Non-fatal: user session is already established; token can be refreshed on next login.
+        if (error) throw new Error(error.message);
       }
+    } catch (error) {
+      // Sign-in still works. The profile is created again on the next request.
+      console.error('[AUTH CALLBACK]', error instanceof Error ? error.message : 'Unknown error');
     }
 
     const redirectResponse = NextResponse.redirect(`${appUrl(req.url)}${next}`);
 
-    redirectResponse.cookies.set('cc_user_id', user.id, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: COOKIE_MAX_AGE,
-    });
-
-    redirectResponse.cookies.set('cc_user_email', email, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: COOKIE_MAX_AGE,
-    });
-
-    redirectResponse.cookies.set('cc_user_name', fullName, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: COOKIE_MAX_AGE,
-    });
-
-    if (avatarUrl) {
-      redirectResponse.cookies.set('cc_user_avatar', avatarUrl, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        path: '/',
-        maxAge: COOKIE_MAX_AGE,
-      });
-    }
+    redirectResponse.cookies.set(SESSION_COOKIE, signSession(sessionUser), sessionCookieOptions());
+    for (const name of LEGACY_COOKIES) redirectResponse.cookies.set(name, '', sessionCookieOptions(0));
 
     return redirectResponse;
   } catch {

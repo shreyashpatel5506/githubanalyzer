@@ -46,7 +46,9 @@ export default function BugsPage() {
     }, [owner, repo]);
 
     useEffect(() => {
-        loadBugs().finally(() => setLoading(false));
+        loadBugs()
+            .catch((err) => console.error(err))
+            .finally(() => setLoading(false));
     }, [loadBugs]);
 
     const handleRunScan = async () => {
@@ -61,6 +63,7 @@ export default function BugsPage() {
             const data = await res.json();
             if (!res.ok) {
                 setScanStatus(data.error || "Failed to start scan");
+                setScanning(false);
                 return;
             }
             const scanId = data.scanId;
@@ -69,12 +72,14 @@ export default function BugsPage() {
             let attempts = 0;
             const poll = async () => {
                 attempts++;
-                const statusRes = await fetch(`/api/scan/history?scanId=${scanId}`);
-                const statusData = await statusRes.json();
-                const scan = statusData.scans?.[0];
+                // One failed check must not leave the page stuck on "Scanning".
+                const statusData = await fetch(`/api/scan/history?scanId=${scanId}`)
+                    .then((statusRes) => statusRes.json())
+                    .catch(() => null);
+                const scan = statusData?.scans?.[0];
                 if (scan?.status === 'completed') {
                     setScanStatus("Scan complete! Loading results...");
-                    await loadBugs();
+                    await loadBugs().catch((err) => console.error(err));
                     setScanning(false);
                     setScanStatus(null);
                 } else if (scan?.status === 'failed') {
@@ -155,7 +160,7 @@ export default function BugsPage() {
                                 <span className="bg-purple-500/20 text-purple-300 px-3 py-1 rounded-full text-sm font-semibold">PRO</span>
                             </div>
                             <p className="text-gray-500 dark:text-gray-400">
-                                {scanning ? scanStatus : `Detected ${bugs.length} bug finding(s)`}
+                                {scanStatus ?? `Detected ${bugs.length} bug finding(s)`}
                             </p>
                         </div>
                         <div className="flex gap-3">

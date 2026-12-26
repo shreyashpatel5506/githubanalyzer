@@ -12,6 +12,8 @@
 
 # testing
 /coverage
+/test-results
+/playwright-report
 
 # next.js
 /.next/
@@ -43,3 +45,28 @@ next-env.d.ts
 
 #Ignore vscode AI rules
 .github\instructions\codacy.instructions.md
+# Internal reports
+/BUG_REPORT.md
+/CUSTOMER_PAYMENT_RECOVERY.md
+/DATABASE_MIGRATION_GUIDE.md
+/DEPLOYMENT_CHECKLIST.md
+/FINAL_REPORT.md
+/PAYMENT_FIX_REPORT.md
+/PAYPAL_SETUP_GUIDE.md
+/QA_TEST_REPORT.md
+
+# Tests
+/tests/
+/playwright.config.ts
+/vitest.config.mts
+/test-results/
+/playwright-report/
+
+# Local recovery tool
+/scripts/reconcile-paypal.mjs
+/scripts/ts-loader.mjs
+
+# Secrets
+.env
+.env.local
+.env.*.local

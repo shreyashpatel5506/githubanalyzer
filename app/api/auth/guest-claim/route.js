@@ -5,6 +5,8 @@
  */
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
+import { getSessionUser } from '@/app/lib/auth-server';
+import { ensureProfile } from '@/app/lib/profile-server';
 import { verifyClaimToken } from '@/app/lib/guest-session';
 import { sendWelcomeEmail } from '@/app/lib/brevo';
 export async function GET(req) {
@@ -39,50 +41,20 @@ export async function GET(req) {
 export async function POST(req) {
     try {
         const body = await req.json();
-        const { guestId, userId, email } = body;
-        if (!guestId || !userId || !email) {
-            return NextResponse.json({ error: 'Missing required fields: guestId, userId, email' }, { status: 400 });
+        const user = await getSessionUser();
+        if (!user) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
+        // The signed token proves ownership of the guest scans, the session proves the account.
+        const claim = body.token ? verifyClaimToken(body.token) : null;
+        if (!claim) {
+            return NextResponse.json({ error: 'Invalid or expired claim token' }, { status: 401 });
+        }
+        const { guestId, email } = claim;
+        const { userId } = user;
         const supabase = createAdminClient();
-        // 1. Create user profile if doesn't exist
-        const { data: existingProfile } = await supabase
-            .from('profiles')
-            .select('id')
-            .eq('id', userId)
-            .maybeSingle();
-        if (!existingProfile) {
-            const { error: profileError } = await supabase.from('profiles').insert({
-                id: userId,
-                email,
-                subscription_plan: 'free',
-            });
-            if (profileError) {
-                console.error('[GuestClaim] Profile creation error:', profileError);
-                return NextResponse.json({ error: 'Failed to create user profile' }, { status: 500 });
-            }
-        }
-        // 2. Create usage_meters for new user (if doesn't exist)
-        const { data: existingUsage } = await supabase
-            .from('usage_meters')
-            .select('id')
-            .eq('user_id', userId)
-            .maybeSingle();
-        if (!existingUsage) {
-            const startOfMonth = new Date();
-            startOfMonth.setDate(1);
-            startOfMonth.setHours(0, 0, 0, 0);
-            const { error: usageError } = await supabase.from('usage_meters').insert({
-                user_id: userId,
-                period_start: startOfMonth.toISOString(),
-                period_end: new Date(startOfMonth.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-                profile_scans: 0,
-                repo_scans: 0,
-            });
-            if (usageError) {
-                console.error('[GuestClaim] Usage creation error:', usageError);
-            }
-        }
-        // 3. Link guest scans to authenticated user
+        await ensureProfile(user, supabase);
+        // 1. Link guest scans to authenticated user
         const { error: updateError } = await supabase
             .from('scanned_profiles')
             .update({
@@ -94,14 +66,14 @@ export async function POST(req) {
             console.error('[GuestClaim] Update error:', updateError);
             return NextResponse.json({ error: 'Failed to link scans to your account' }, { status: 500 });
         }
-        // 4. Count how many scans were linked
+        // 2. Count how many scans were linked
         const { count: linkedScans } = await supabase
             .from('scanned_profiles')
             .select('*', { count: 'exact', head: true })
             .eq('scanned_by_user_id', userId);
-        // 5. Send welcome email
+        // 3. Send welcome email
         await sendWelcomeEmail(email);
-        // 6. Return success with scan count
+        // 4. Return success with scan count
         return NextResponse.json({
             success: true,
             message: 'Guest account successfully claimed!',

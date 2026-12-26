@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { checkAndIncrementLimit } from '@/app/lib/billing'
+import { errorStatus, runWithLimit } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
+import { parseAiList } from '@/app/lib/ai-findings'
 import { runAI } from '@/app/lib/ai-client'
 import { getSessionUser } from '@/app/lib/auth-server'
 
@@ -18,8 +19,6 @@ export async function POST(req: Request) {
         const supabase = createAdminClient()
 
         const plan = await resolveUserPlan(userId, supabase)
-
-        await checkAndIncrementLimit(userId, plan, 'pr_suggestion', 'pr_suggestions_count')
 
         const { data: repo } = await supabase
             .from('repositories')
@@ -45,16 +44,7 @@ Suggest 3-5 improvements as pull requests:
   }
 ]`
 
-        const analysis = await runAI(prompt)
-
-        let suggestions: any[] = [];
-        try {
-            suggestions = analysis ? JSON.parse(analysis) : []
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'JSON parse error';
-            console.warn(`[PR Suggestions] Failed to parse AI response: ${message}`);
-            suggestions = []
-        }
+        const suggestions = await runWithLimit(userId, plan, 'pr_suggestion', async () => parseAiList(await runAI(prompt)), supabase)
 
         const created = []
         for (const sugg of suggestions) {
@@ -75,8 +65,8 @@ Suggest 3-5 improvements as pull requests:
 
         return NextResponse.json({ success: true, suggestions: created })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('PR suggestion error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
     }
 }

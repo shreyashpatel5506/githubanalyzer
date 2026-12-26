@@ -74,7 +74,7 @@ export default function RootLayout({
     "@type": "Organization",
     name: "ClarityCode",
     url: siteUrl,
-    logo: `${siteUrl}/logo.png`,
+    logo: `${siteUrl}/android-chrome-512x512.png`,
   };
 
   const webSiteSchema = {

@@ -174,7 +174,7 @@ export default function SearchBar({ onSearch, loading = false }: SearchBarProps)
                 </p>
 
                 {/* Popular Examples */}
-                <div className="flex items-center justify-center gap-4 mt-4">
+                <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-4 mt-4">
                     <span className="text-xs text-gray-500 dark:text-gray-500">Try:</span>
                     {['shreyashpatel5506', 'gaearon', 'sindresorhus'].map((example, index) => (
                         <button

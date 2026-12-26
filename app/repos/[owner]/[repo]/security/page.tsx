@@ -75,13 +75,15 @@ export default function SecurityPage() {
             let attempts = 0;
             const poll = async () => {
                 attempts++;
-                const statusRes = await fetch(`/api/scan/history?scanId=${scanId}`);
-                const statusData = await statusRes.json();
-                const scan = statusData.scans?.[0];
+                // One failed check must not leave the page stuck on "Scanning".
+                const statusData = await fetch(`/api/scan/history?scanId=${scanId}`)
+                    .then((statusRes) => statusRes.json())
+                    .catch(() => null);
+                const scan = statusData?.scans?.[0];
 
                 if (scan?.status === "completed") {
                     setScanStatus("Scan complete! Loading results...");
-                    await loadIssues();
+                    await loadIssues().catch((err) => console.error(err));
                     setScanning(false);
                     setScanStatus(null);
                 } else if (scan?.status === "failed") {
@@ -177,7 +179,7 @@ export default function SecurityPage() {
                                 <span className="bg-purple-500/20 text-purple-300 px-3 py-1 rounded-full text-sm font-semibold">PRO</span>
                             </div>
                             <p className="text-gray-500 dark:text-gray-400">
-                                {scanning ? scanStatus : `Found ${issues.length} security issue(s)`}
+                                {scanStatus ?? `Found ${issues.length} security issue(s)`}
                             </p>
                         </div>
                         <div className="flex gap-3">

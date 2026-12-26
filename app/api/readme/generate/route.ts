@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { checkAndIncrementLimit } from '@/app/lib/billing'
+import { errorStatus, runWithLimit } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
 import { upsertRepository } from '@/app/lib/repository'
 import { runAI } from '@/app/lib/ai-client'
@@ -58,11 +58,8 @@ export async function POST(req: Request) {
 
         const plan = await resolveUserPlan(userId, supabase)
 
-        // Check and increment README generation limit
-        await checkAndIncrementLimit(userId, plan, 'readme_generation', 'readme_generations')
-
         // Upsert repository
-        const repoId = await upsertRepository(repoOwner, repoName)
+        const repoId = await upsertRepository(repoOwner, repoName, github.token)
 
         const { data: repo } = await supabase
             .from('repositories')
@@ -77,7 +74,7 @@ export async function POST(req: Request) {
         const treeResponse = await github.octokit.rest.git.getTree({
             owner: repoOwner,
             repo: repoName,
-            tree_sha: repo.default_branch || 'main',
+            tree_sha: repo.default_branch || 'HEAD',
             recursive: '1',
         })
 
@@ -125,7 +122,7 @@ Instructions:
 - Keep tone professional and concise.
 `
 
-        const readmeContent = await runAI(readmePrompt)
+        const readmeContent = await runWithLimit(userId, plan, 'readme_generation', () => runAI(readmePrompt), supabase)
 
         await supabase
             .from('readme_generations')
@@ -157,6 +154,6 @@ Instructions:
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Internal Server Error'
         console.error('README generation error:', error)
-        return NextResponse.json({ error: message }, { status: 500 })
+        return NextResponse.json({ error: message }, { status: errorStatus(error) })
     }
 }

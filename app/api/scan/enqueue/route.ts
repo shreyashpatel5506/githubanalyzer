@@ -1,135 +1,106 @@
-import { NextResponse } from 'next/server';
-import { headers } from 'next/headers';
+import { NextResponse, after } from 'next/server';
 import crypto from 'crypto';
-import { createAdminClient } from '@/app/lib/supabase';
-import { checkAndIncrementLimit, checkGuestLimit } from '@/app/lib/billing';
-import { resolveUserPlan } from '@/app/lib/entitlements';
+import { appUrl } from '@/app/lib/app-url';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { PlanLimitError, checkAndIncrementLimit, checkGuestLimit } from '@/app/lib/billing';
+import { resolveUserPlan } from '@/app/lib/entitlements';
+import { getGitHubTokenForCurrentUser } from '@/app/lib/github-server';
+import { ensureProfile } from '@/app/lib/profile-server';
+import { RepositoryLookupError, upsertRepository } from '@/app/lib/repository';
+import { workerToken } from '@/app/lib/session-token';
+import { createAdminClient } from '@/app/lib/supabase';
+
+/** A scan that is still unfinished after this long was interrupted, so a new one may start. */
+const STALE_SCAN_MS = 15 * 60 * 1000;
+
+function guestIdOf(req: Request): string {
+    const userAgent = req.headers.get('user-agent') || 'unknown';
+    const ip = req.headers.get('x-forwarded-for') || '127.0.0.1';
+    return crypto.createHash('sha256').update(`${ip}-${userAgent}`).digest('hex');
+}
 
 export async function POST(req: Request) {
     try {
-        const sessionUser = await getSessionUser();
-        const userId = sessionUser?.userId || null;
-        const { repoFullName } = await req.json().catch(() => ({}));
-
-        if (!repoFullName) {
+        const { repoFullName } = await req.json().catch(() => ({})) as { repoFullName?: unknown };
+        if (typeof repoFullName !== 'string' || !repoFullName) {
             return NextResponse.json({ error: 'Repository name required' }, { status: 400 });
         }
-
-        const [owner, repo] = repoFullName.split('/');
-        if (!owner || !repo) {
+        const match = repoFullName.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/);
+        if (!match) {
             return NextResponse.json({ error: 'Invalid repository format. Expected owner/repo' }, { status: 400 });
         }
 
+        const user = await getSessionUser();
+        const userId = user?.userId ?? null;
         const supabase = createAdminClient();
-        let plan = 'free';
+        if (user) await ensureProfile(user, supabase);
 
-        // 1. Identify User & Check Limits
-        if (userId) {
-            plan = await resolveUserPlan(userId, supabase);
+        const token = userId ? (await getGitHubTokenForCurrentUser()).token : null;
+        const repoId = await upsertRepository(match[1], match[2], token ?? undefined);
 
-            try {
-                await checkAndIncrementLimit(userId, plan, 'repo_scans');
-            } catch (e: any) {
-                return NextResponse.json({ error: e.message }, { status: 403 });
-            }
-        } else {
-            // Guest Mode
-            const headersList = await headers();
-            const userAgent = headersList.get('user-agent') || 'unknown';
-            const ip = headersList.get('x-forwarded-for') || '127.0.0.1';
-            const rawId = `${ip}-${userAgent}`;
-            const guestId = crypto.createHash('sha256').update(rawId).digest('hex');
-
-            try {
-                await checkGuestLimit(guestId);
-            } catch (e: any) {
-                return NextResponse.json({ error: e.message, isGuestLimit: true }, { status: 403 });
-            }
-        }
-
-        // 2. Check if repository exists and verify ownership/presence
-        let { data: repository } = await supabase
-            .from('repositories')
-            .select('*')
-            .eq('full_name', repoFullName)
-            .maybeSingle();
-
-        if (!repository) {
-            const { data: newRepo, error: createError } = await supabase
-                .from('repositories')
-                .insert({
-                    owner_username: owner,
-                    name: repo,
-                    full_name: repoFullName,
-                    owner_user_id: userId || null,
-                    github_repo_id: `temp_${Date.now()}`,
-                    is_private: false,
-                    language: 'Unknown',
-                })
-                .select()
-                .single();
-
-            if (createError) throw createError;
-            repository = newRepo;
-        }
-
-        // 3. Prevent duplicate scans if one is already pending/processing
-        const { data: existingScan } = await supabase
-            .from('repo_scans')
-            .select('id, status')
-            .eq('repo_id', repository.id)
-            .in('status', ['pending', 'processing'])
-            .maybeSingle();
-
-        if (existingScan) {
+        // Only the same person's running scan counts, and it uses no quota.
+        const running = supabase
+            .from('repo_scans').select('id, status')
+            .eq('repo_id', repoId).in('status', ['pending', 'processing'])
+            .gte('created_at', new Date(Date.now() - STALE_SCAN_MS).toISOString())
+            .order('created_at', { ascending: false }).limit(1);
+        const { data: existing, error: existingError } = userId
+            ? await running.eq('requested_by_user_id', userId).maybeSingle()
+            : { data: null, error: null };
+        if (existingError) throw existingError;
+        if (existing) {
             return NextResponse.json({
                 success: true,
-                scanId: existingScan.id,
+                scanId: existing.id,
                 message: 'Analysis already in progress for this repository.',
-                status: existingScan.status
+                status: existing.status,
             });
         }
 
-        // 4. Create a new scan
+        if (userId) await checkAndIncrementLimit(userId, await resolveUserPlan(userId, supabase), 'repo_scans', supabase);
+        else await checkGuestLimit(guestIdOf(req), supabase);
+
         const { data: scan, error: scanError } = await supabase
             .from('repo_scans')
-            .insert({
-                repo_id: repository.id,
-                requested_by_user_id: userId || null,
-                status: 'pending',
-                started_at: new Date().toISOString()
-            })
-            .select()
-            .single();
-
+            .insert({ repo_id: repoId, requested_by_user_id: userId, status: 'pending', started_at: new Date().toISOString() })
+            .select('id').single();
         if (scanError) throw scanError;
 
-        // 5. Trigger Background Execution (Non-blocking)
-        const APP_URL = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-        const WORKER_URL = `${APP_URL}/api/workers/scan`;
-
-        fetch(WORKER_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${process.env.SUPABASE_SERVICE_ROLE_KEY}`
-            },
-            body: JSON.stringify({ scanId: scan.id })
-        }).catch(err => console.error('[SCAN ENQUEUE] Worker trigger failed:', err));
+        // after() keeps the server alive until the worker request is really sent.
+        const workerUrl = `${appUrl(req)}/api/workers/scan`;
+        after(async () => {
+            try {
+                const res = await fetch(workerUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${workerToken()}` },
+                    body: JSON.stringify({ scanId: scan.id }),
+                });
+                if (res.ok) return;
+                throw new Error(`Worker answered ${res.status}`);
+            } catch (error) {
+                console.error('[SCAN ENQUEUE] Worker failed:', error);
+                await supabase.from('repo_scans')
+                    .update({ status: 'failed', error_message: 'The scan could not be completed.' })
+                    .eq('id', scan.id).eq('status', 'pending');
+            }
+        });
 
         return NextResponse.json({
             success: true,
             scanId: scan.id,
             message: 'Repository queued for deep analysis. This may take 30-60 seconds.',
-            status: 'pending'
+            status: 'pending',
         });
-
-    } catch (error: any) {
+    } catch (error) {
+        if (error instanceof PlanLimitError) {
+            return NextResponse.json(
+                { error: error.message, isGuestLimit: error.message.startsWith('Guest') }, { status: error.status }
+            );
+        }
+        if (error instanceof RepositoryLookupError) {
+            return NextResponse.json({ error: error.message }, { status: error.status });
+        }
         console.error('[SCAN ENQUEUE ERROR]:', error);
-        return NextResponse.json({
-            error: 'Failed to queue analysis',
-            details: error.message
-        }, { status: 500 });
+        return NextResponse.json({ error: 'Failed to queue analysis. Please try again.' }, { status: 500 });
     }
 }

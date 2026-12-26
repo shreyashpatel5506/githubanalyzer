@@ -8,8 +8,15 @@ import {
 } from '../lib/githubhelper';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { errorMessage } from '@/app/lib/errors';
 
-async function fetchExactContributions(username: string, headers: any) {
+type GitHubRepo = {
+    id: number; name: string; full_name: string; private: boolean; fork: boolean;
+    description: string | null; language: string | null; stargazers_count: number; forks_count: number;
+    updated_at: string; pushed_at: string;
+};
+
+async function fetchExactContributions(username: string, headers: HeadersInit) {
     const fromDate = new Date(
         Date.now() - 90 * 24 * 60 * 60 * 1000
     ).toISOString();
@@ -120,7 +127,7 @@ export async function POST(req: Request) {
                 { status: 500 }
             );
         } else if (scannedProfile) {
-            const repoRows = repos.map((repo: any) => ({
+            const repoRows = repos.map((repo: GitHubRepo) => ({
                 scanned_profile_id: scannedProfile.id,
                 github_repo_id: repo.id.toString(),
                 name: repo.name,
@@ -137,7 +144,7 @@ export async function POST(req: Request) {
             await supabase.from('scanned_repositories').delete().eq('scanned_profile_id', scannedProfile.id);
             const { error: insertError } = repoRows.length > 0
                 ? await supabase.from('scanned_repositories').insert(repoRows)
-                : { error: null as any };
+                : { error: null };
 
             if (insertError) {
                 console.error("Error storing scanned repos:", insertError);
@@ -160,13 +167,13 @@ export async function POST(req: Request) {
             },
             recentActivity: {
                 commits: finalContributions.totalCommitContributions,
-                activeRepositories: repos.filter((r: any) => new Date(r.pushed_at) > new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)).length, // Active in last 30 days
+                activeRepositories: repos.filter((r: GitHubRepo) => new Date(r.pushed_at) > new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)).length, // Active in last 30 days
             }
         });
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         return NextResponse.json(
-            { error: `Internal Server Error: ${error.message}` },
+            { error: `Internal Server Error: ${errorMessage(error)}` },
             { status: 500 }
         );
     }

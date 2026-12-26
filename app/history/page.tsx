@@ -22,18 +22,18 @@ interface ScanHistory {
 export default function HistoryPage() {
     const [history, setHistory] = useState<ScanHistory[]>([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
         fetch("/api/scan/history")
-            .then((res) => res.json())
-            .then((data) => {
-                setHistory(data.scans || []);
-                setLoading(false);
+            .then(async (res) => {
+                if (res.status === 401) throw new Error("Sign in with GitHub to see your scan history.");
+                if (!res.ok) throw new Error("We could not load your scan history. Please try again.");
+                return res.json();
             })
-            .catch((err) => {
-                console.error(err);
-                setLoading(false);
-            });
+            .then((data) => setHistory(data.scans || []))
+            .catch((err) => setError(err.message))
+            .finally(() => setLoading(false));
     }, []);
 
     const getStatusIcon = (status: string) => {
@@ -43,6 +43,7 @@ export default function HistoryPage() {
             case "failed":
                 return <XCircle className="text-red-400" size={20} />;
             case "pending":
+            case "processing":
             case "running":
                 return <AlertCircle className="text-yellow-400 animate-pulse" size={20} />;
             default:
@@ -57,6 +58,7 @@ export default function HistoryPage() {
             case "failed":
                 return "bg-red-500/20 text-red-300 border-red-500/30";
             case "pending":
+            case "processing":
             case "running":
                 return "bg-yellow-500/20 text-yellow-300 border-yellow-500/30";
             default:
@@ -77,6 +79,8 @@ export default function HistoryPage() {
                     {/* History List */}
                     {loading ? (
                         <div className="text-center py-20 text-white text-xl">Loading history...</div>
+                    ) : error ? (
+                        <div className="text-center py-20 px-4 bg-white/10 rounded-2xl text-gray-200">{error}</div>
                     ) : history.length === 0 ? (
                         <div className="text-center py-20 bg-white/10 rounded-2xl">
                             <div className="text-6xl mb-4">📜</div>
@@ -93,7 +97,7 @@ export default function HistoryPage() {
                                     <div className="flex items-start justify-between">
                                         <div className="flex-1">
                                             {/* Repo Name */}
-                                            <div className="flex items-center gap-3 mb-3">
+                                            <div className="flex flex-wrap items-center gap-3 mb-3">
                                                 {getStatusIcon(scan.status)}
                                                 <Link
                                                     href={`/repos/${scan.repo_full_name}`}
@@ -108,7 +112,7 @@ export default function HistoryPage() {
 
                                             {/* Stats (if completed) */}
                                             {scan.status === "completed" && scan.stats && (
-                                                <div className="grid grid-cols-3 gap-4 mb-3">
+                                                <div className="flex flex-wrap gap-x-8 gap-y-2 mb-3">
                                                     <div className="flex items-center gap-2">
                                                         <span className="text-yellow-400 font-semibold">{scan.stats.code_smells}</span>
                                                         <span className="text-sm text-gray-400">Code Smells</span>
@@ -125,7 +129,7 @@ export default function HistoryPage() {
                                             )}
 
                                             {/* Timestamps */}
-                                            <div className="flex items-center gap-4 text-sm text-gray-400">
+                                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-400">
                                                 <div className="flex items-center gap-1">
                                                     <Clock size={14} />
                                                     <span>Started {new Date(scan.created_at).toLocaleString()}</span>

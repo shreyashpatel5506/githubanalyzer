@@ -1,256 +1,296 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X, CreditCard, Check } from "lucide-react";
+import { PLAN_NAMES, formatPrice, type PlanKey } from "@/app/lib/plans";
+import { PAYMENT_MESSAGES, blocksCheckout, isBusy, type PaymentPhase } from "@/app/lib/use-payment-confirmation";
+import { planChanged } from "@/app/lib/use-profile";
 
 interface PaymentModalProps {
-    isOpen: boolean;
     onClose: () => void;
-    planKey: string;
-    planName: string;
-    price: number;
+    planKey: PlanKey;
+    /** State of the order being confirmed, owned by the page. */
+    phase: PaymentPhase;
+    onApproved: (orderId: string) => Promise<PaymentPhase>;
 }
 
-let paypalScriptPromise: Promise<boolean> | null = null;
-function loadPayPalScript(clientId: string) {
-    if (typeof window === "undefined") return Promise.resolve(false);
-    const checkoutWindow = window as any;
-    if (checkoutWindow.paypal) return Promise.resolve(true);
-    if (paypalScriptPromise) return paypalScriptPromise;
+type PayPalButtons = { render: (element: HTMLElement) => Promise<void>; close?: () => Promise<void> };
+type PayPalSdk = { Buttons: (options: Record<string, unknown>) => PayPalButtons };
+type PayPalWindow = Window & { paypal?: PayPalSdk };
 
-    paypalScriptPromise = new Promise((resolve) => {
+/** Before PayPal approval. After approval the page's payment phase takes over. */
+type CheckoutStep = "loading" | "ready" | "creating" | "awaiting" | "unavailable";
+
+const FEATURES: Record<PlanKey, string[]> = {
+    free: [],
+    pro: [
+        "Unlimited repository scans",
+        "Bug detection & security scanning",
+        "20 README generations/month",
+        "PR draft creation",
+    ],
+    pro_plus: [
+        "Unlimited repository scans",
+        "Unlimited bug & security scanning",
+        "Unlimited README generations",
+        "Auto-publish PRs to GitHub",
+        "Priority support",
+    ],
+};
+
+let paypalScript: Promise<PayPalSdk> | null = null;
+function loadPayPal(clientId: string): Promise<PayPalSdk> {
+    const sdk = (window as PayPalWindow).paypal;
+    if (sdk) return Promise.resolve(sdk);
+
+    paypalScript ??= new Promise<PayPalSdk>((resolve, reject) => {
         const script = document.createElement("script");
-        script.src = `https://www.paypal.com/sdk/js?client-id=${clientId}&currency=USD&intent=capture`;
+        const fail = () => {
+            // Allows another attempt after an ad blocker or network problem.
+            paypalScript = null;
+            script.remove();
+            reject(new Error("PayPal could not be loaded"));
+        };
+        script.src = `https://www.paypal.com/sdk/js?client-id=${encodeURIComponent(clientId)}&currency=USD&intent=capture`;
         script.async = true;
-        script.onload = () => resolve(true);
-        script.onerror = () => resolve(false);
+        script.onload = () => {
+            const loaded = (window as PayPalWindow).paypal;
+            if (loaded) resolve(loaded);
+            else fail();
+        };
+        script.onerror = fail;
         document.body.appendChild(script);
     });
-    return paypalScriptPromise;
+    return paypalScript;
 }
 
-export default function PaymentModal({ isOpen, onClose, planKey, planName, price }: PaymentModalProps) {
-    const [processing, setProcessing] = useState(false);
-    const [message, setMessage] = useState<string | null>(null);
-    const [sdkReady, setSdkReady] = useState(false);
+const TONE_CLASSES = {
+    success: "bg-green-500/15 text-green-300",
+    warning: "bg-yellow-500/15 text-yellow-200",
+    error: "bg-red-500/15 text-red-300",
+    info: "bg-white/10 text-gray-200",
+};
+
+export default function PaymentModal({ onClose, planKey, phase, onApproved }: PaymentModalProps) {
+    const [step, setStep] = useState<CheckoutStep>("loading");
+    const [loadAttempt, setLoadAttempt] = useState(0);
+    const [notice, setNotice] = useState<{ tone: keyof typeof TONE_CLASSES; text: string } | null>(null);
+    const [switching, setSwitching] = useState(false);
+    const [switched, setSwitched] = useState(false);
     const buttonContainerRef = useRef<HTMLDivElement>(null);
+    const onApprovedRef = useRef(onApproved);
+
+    const isFree = planKey === "free";
+    const busy = isBusy(phase) || switching || step === "creating";
+    const finished = phase === "active" || phase === "already_active" || switched;
 
     useEffect(() => {
-        if (!isOpen || planKey === "free") return;
+        onApprovedRef.current = onApproved;
+    }, [onApproved]);
 
+    useEffect(() => {
+        if (isFree) return;
         let active = true;
+        let buttons: PayPalButtons | null = null;
 
-        const initPayPal = async () => {
+        const start = async () => {
             try {
-                const configRes = await fetch("/api/payments/paypal/config");
-                if (!configRes.ok) throw new Error("Failed to fetch PayPal configuration");
-                const configData = await configRes.json();
-                if (!active) return;
+                const res = await fetch("/api/payments/paypal/config");
+                if (!res.ok) throw new Error("PayPal configuration is unavailable");
+                const { clientId } = await res.json();
+                const paypal = await loadPayPal(clientId);
+                const container = buttonContainerRef.current;
+                if (!active || !container) return;
 
-                const loaded = await loadPayPalScript(configData.clientId);
-                if (!loaded || !active) return;
-
-                setSdkReady(true);
-
-                const checkoutWindow = window as any;
-                if (checkoutWindow.paypal && buttonContainerRef.current) {
-                    buttonContainerRef.current.innerHTML = "";
-                    checkoutWindow.paypal.Buttons({
-                        style: {
-                            layout: "vertical",
-                            color: "gold",
-                            shape: "rect",
-                            label: "paypal",
-                        },
-                        createOrder: async () => {
-                            setMessage(null);
-                            setProcessing(true);
-                            try {
-                                const orderRes = await fetch("/api/payments/paypal/create-order", {
-                                    method: "POST",
-                                    headers: { "Content-Type": "application/json" },
-                                    body: JSON.stringify({ planKey }),
-                                });
-                                const orderData = await orderRes.json();
-                                if (!orderRes.ok) {
-                                    throw new Error(orderData.error || "Failed to create order");
-                                }
-                                return orderData.orderId;
-                            } catch (err: any) {
-                                alert(err.message || "Failed to create order");
-                                setProcessing(false);
-                                throw err;
-                            }
-                        },
-                        onApprove: async (data: any) => {
-                            window.location.href = `/api/payments/paypal/capture?token=${data.orderID}`;
-                        },
-                        onCancel: () => {
-                            setProcessing(false);
-                        },
-                        onError: (err: any) => {
-                            console.error("PayPal Error:", err);
-                            alert("An error occurred during payment processing");
-                            setProcessing(false);
+                container.replaceChildren();
+                buttons = paypal.Buttons({
+                    style: { layout: "vertical", color: "gold", shape: "rect", label: "paypal" },
+                    createOrder: async () => {
+                        setNotice(null);
+                        setStep("creating");
+                        const orderRes = await fetch("/api/payments/paypal/create-order", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ planKey }),
+                        });
+                        const order = await orderRes.json().catch(() => ({}));
+                        if (!orderRes.ok || !order.orderId) {
+                            // Another tab may have completed the upgrade already.
+                            if (orderRes.status === 409) void planChanged();
+                            const text = order.error || "We could not start the payment. You have not been charged.";
+                            setNotice({ tone: "error", text });
+                            setStep("ready");
+                            throw new Error(text);
                         }
-                    }).render(buttonContainerRef.current);
-                }
-            } catch (err) {
-                console.error("Failed to initialize PayPal:", err);
+                        setStep("awaiting");
+                        return order.orderId;
+                    },
+                    onApprove: async ({ orderID }: { orderID: string }) => {
+                        setStep("ready");
+                        await onApprovedRef.current(orderID);
+                    },
+                    onCancel: () => {
+                        setStep("ready");
+                        setNotice({ tone: "warning", text: "Payment canceled. You have not been charged." });
+                    },
+                    onError: () => {
+                        setStep("ready");
+                        setNotice((current) => current ?? {
+                            tone: "error", text: "PayPal could not complete the checkout. Please try again.",
+                        });
+                    },
+                });
+                await buttons.render(container);
+                if (active) setStep("ready");
+            } catch {
+                if (active) setStep("unavailable");
             }
         };
 
-        initPayPal();
-
+        void start();
         return () => {
             active = false;
+            void buttons?.close?.().catch(() => undefined);
         };
-    }, [isOpen, planKey]);
+    }, [isFree, planKey, loadAttempt]);
 
-    if (!isOpen) return null;
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !busy) onClose();
+        };
+        document.addEventListener("keydown", onKeyDown);
+        return () => document.removeEventListener("keydown", onKeyDown);
+    }, [busy, onClose]);
 
-    const handleFreePlanSwitch = async () => {
-        setProcessing(true);
-        setMessage(null);
+    const switchToFree = async () => {
+        setSwitching(true);
+        setNotice(null);
         try {
             const res = await fetch("/api/create-checkout", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ planKey }),
             });
-
             const data = await res.json();
-            if (!res.ok) {
-                alert(data.error || "Plan switch failed");
-                setProcessing(false);
-                return;
-            }
-
-            setMessage(data.message || "Plan updated successfully.");
-            setTimeout(() => {
-                window.location.reload();
-            }, 900);
-            return;
-        } catch (err) {
-            console.error(err);
-            alert("An error occurred");
-            setProcessing(false);
+            if (!res.ok) throw new Error(data.error);
+            await planChanged();
+            setSwitched(true);
+            setNotice({ tone: "success", text: data.message });
+        } catch (error) {
+            setNotice({ tone: "error", text: (error instanceof Error && error.message) || "Plan switch failed. Please try again." });
+        } finally {
+            setSwitching(false);
         }
     };
 
-    return (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div className="bg-linear-to-br from-gray-900 to-purple-900 rounded-2xl p-8 max-w-md w-full border border-white/20 shadow-2xl">
-                {/* Header */}
-                <div className="flex items-center justify-between mb-6">
-                    <h2 className="text-2xl font-bold text-white">Upgrade to {planName}</h2>
-                    <button
-                        onClick={onClose}
-                        className="text-gray-400 hover:text-white transition-colors"
-                    >
-                        <X size={24} />
-                    </button>
-                </div>
+    const retryLoading = () => {
+        setStep("loading");
+        setLoadAttempt((attempt) => attempt + 1);
+    };
 
-                <>
-                    {/* Pricing Summary */}
+    const message = phase !== "idle" ? PAYMENT_MESSAGES[phase]
+        : step === "creating" ? { tone: "info" as const, text: "Creating your order." }
+            : step === "awaiting" ? { tone: "info" as const, text: "Waiting for you to finish in the PayPal window." }
+                : notice;
+    const hideButtons = blocksCheckout(phase) || finished;
+
+    return (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="payment-title">
+            <div className="flex min-h-full items-center justify-center p-4">
+                <div className="bg-linear-to-br from-gray-900 to-purple-900 rounded-2xl p-6 sm:p-8 max-w-md w-full border border-white/20 shadow-2xl">
+                    <div className="flex items-center justify-between mb-6">
+                        <h2 id="payment-title" className="text-2xl font-bold text-white">
+                            {isFree ? "Switch to Free" : `Upgrade to ${PLAN_NAMES[planKey]}`}
+                        </h2>
+                        <button
+                            onClick={onClose}
+                            disabled={busy}
+                            aria-label="Close"
+                            className="text-gray-400 hover:text-white transition-colors disabled:opacity-40"
+                        >
+                            <X size={24} />
+                        </button>
+                    </div>
+
                     <div className="bg-white/10 rounded-lg p-6 mb-6">
                         <div className="flex items-center justify-between mb-4">
                             <span className="text-gray-300">Plan</span>
-                            <span className="text-white font-semibold">{planName}</span>
-                        </div>
-                        <div className="flex items-center justify-between mb-4">
-                            <span className="text-gray-300">Billing Cycle</span>
-                            <span className="text-white font-semibold">Monthly</span>
+                            <span className="text-white font-semibold">{PLAN_NAMES[planKey]}</span>
                         </div>
                         <div className="border-t border-white/20 pt-4 flex items-center justify-between">
                             <span className="text-xl font-bold text-white">Total</span>
-                            <span className="text-3xl font-bold text-purple-400">${price}/mo</span>
+                            <span className="text-3xl font-bold text-purple-400">{formatPrice(planKey)}</span>
                         </div>
                     </div>
 
-                    {/* Features Included */}
-                    <div className="mb-6">
-                        <h3 className="text-lg font-semibold text-white mb-3">What's Included:</h3>
-                        <div className="space-y-2">
-                            {planKey === "pro" && (
-                                <>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>100 repository scans/month</span>
+                    {isFree ? (
+                        <p className="mb-6 text-sm text-gray-300">
+                            You will lose access to paid features right away. Your scans and reports are kept.
+                        </p>
+                    ) : (
+                        <div className="mb-6">
+                            <h3 className="text-lg font-semibold text-white mb-3">What&apos;s Included:</h3>
+                            <div className="space-y-2">
+                                {FEATURES[planKey].map((feature) => (
+                                    <div key={feature} className="flex items-center gap-2 text-gray-300">
+                                        <Check size={16} className="text-green-400 shrink-0" />
+                                        <span>{feature}</span>
                                     </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>Bug detection & security scanning</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>10 README generations/month</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>PR draft creation</span>
-                                    </div>
-                                </>
-                            )}
-                            {planKey === "pro_plus" && (
-                                <>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>Unlimited repository scans</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>Advanced bug & security scanning</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>Unlimited README generations</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>Auto-publish PRs to GitHub</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 text-gray-300">
-                                        <Check size={16} className="text-green-400" />
-                                        <span>Priority support</span>
-                                    </div>
-                                </>
-                            )}
+                                ))}
+                            </div>
                         </div>
-                    </div>
+                    )}
 
-                    {/* Payment Area */}
-                    {planKey === "free" ? (
+                    {message && (
+                        <p
+                            role="status"
+                            data-testid="payment-status"
+                            className={`mb-4 rounded-lg px-4 py-3 text-sm text-center ${TONE_CLASSES[message.tone]}`}
+                        >
+                            {message.text}
+                        </p>
+                    )}
+
+                    {finished ? (
                         <button
-                            onClick={handleFreePlanSwitch}
-                            disabled={processing}
+                            onClick={onClose}
+                            className="w-full bg-linear-to-r from-purple-500 to-pink-500 text-white py-4 rounded-lg font-semibold hover:shadow-lg hover:shadow-purple-500/50 transition-all"
+                        >
+                            Done
+                        </button>
+                    ) : isFree ? (
+                        <button
+                            onClick={switchToFree}
+                            disabled={switching}
                             className="w-full bg-linear-to-r from-purple-500 to-pink-500 text-white py-4 rounded-lg font-semibold hover:shadow-lg hover:shadow-purple-500/50 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
                         >
                             <CreditCard size={20} />
-                            {processing ? "Processing..." : "Switch to Free"}
+                            {switching ? "Processing..." : "Switch to Free"}
                         </button>
+                    ) : step === "unavailable" ? (
+                        <div className="text-center text-sm text-gray-300">
+                            <p className="mb-3">Payment methods could not be loaded. Check your connection or ad blocker.</p>
+                            <button onClick={retryLoading} className="px-4 py-2 rounded-lg bg-white/10 text-white font-semibold hover:bg-white/20 transition">
+                                Try again
+                            </button>
+                        </div>
                     ) : (
-                        <div className="w-full min-h-[150px] relative">
-                            {(!sdkReady || processing) && (
+                        <div className={hideButtons ? "hidden" : "w-full min-h-[150px] relative"}>
+                            {(step === "loading" || step === "creating") && (
                                 <div className="absolute inset-0 bg-gray-900/80 flex items-center justify-center text-sm text-gray-300 font-semibold rounded-lg z-10 p-4 text-center">
-                                    {processing ? "Processing transaction..." : "Loading payment methods..."}
+                                    {step === "loading" ? "Loading payment methods..." : "Creating your order..."}
                                 </div>
                             )}
                             <div ref={buttonContainerRef} id="paypal-button-container" className="w-full" />
                         </div>
                     )}
 
-                    {message && (
-                        <p className="text-xs text-green-300 text-center mt-3">{message}</p>
+                    {!isFree && !finished && (
+                        <p className="text-xs text-gray-400 text-center mt-4">
+                            One-time payment. You will not be charged again automatically. Pay with PayPal or a debit or credit card.
+                        </p>
                     )}
-
-                    <p className="text-xs text-gray-400 text-center mt-4">
-                        {planKey === "free"
-                            ? "Free plan activates instantly in Supabase."
-                            : "Payment is secure and processed inline. You can pay directly using a Debit/Credit Card or PayPal."}
-                    </p>
-                </>
+                </div>
             </div>
         </div>
     );

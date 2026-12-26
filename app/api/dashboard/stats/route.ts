@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
 import { getSessionUser } from '@/app/lib/auth-server'
+import { getUsage } from '@/app/lib/billing'
+import { ensureProfile } from '@/app/lib/profile-server'
 
 export async function GET() {
     try {
@@ -11,13 +13,10 @@ export async function GET() {
         }
 
         const supabase = createAdminClient()
+        await ensureProfile(sessionUser, supabase)
 
         // Get usage stats
-        const { data: usage } = await supabase
-            .from('usage_meters')
-            .select('*')
-            .eq('user_id', userId)
-            .single()
+        const usage = await getUsage(supabase, { user_id: userId })
 
         // Get total bugs found
         const { data: scans } = await supabase
@@ -53,19 +52,19 @@ export async function GET() {
         }
 
         return NextResponse.json({
-            repoScans: usage?.repo_scans || 0,
-            readmeGens: usage?.readme_generations || 0,
-            eslintAnalyses: usage?.eslint_analyses || 0,
-            codeSmellScans: usage?.code_smell_scans || 0,
-            bugDetections: usage?.bug_detections || 0,
-            securityScans: usage?.security_scans || 0,
+            repoScans: usage.repo_scans || 0,
+            readmeGens: usage.readme_generations || 0,
+            eslintAnalyses: usage.eslint_analyses || 0,
+            codeSmellScans: usage.code_smell_scans || 0,
+            bugDetections: usage.bug_detections || 0,
+            securityScans: usage.security_scans || 0,
             bugsFound: bugsCount,
             securityIssues: securityCount,
             codeSmellsFound: smellsCount,
         })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Stats error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: 'We could not load your statistics.' }, { status: 500 })
     }
 }

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getOctokitForCurrentUser } from '@/app/lib/github-server';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { errorMessage, httpStatus } from '@/app/lib/errors';
 import { getCommitAnalytics } from '@/app/lib/delivery/commitAnalytics';
 
 export async function GET(
@@ -29,7 +30,7 @@ export async function GET(
             octokit.rest.repos.get({ owner, repo }),
             octokit.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 10 }),
             octokit.rest.pulls.list({ owner, repo, state: 'all', per_page: 20 }),
-            octokit.rest.repos.getReadme({ owner, repo }).catch(() => null as any),
+            octokit.rest.repos.getReadme({ owner, repo }).catch(() => null),
         ]);
 
         const commitAnalytics = await getCommitAnalytics(octokit, owner, repo);
@@ -42,6 +43,8 @@ export async function GET(
             .eq('owner_username', owner)
             .eq('name', repo)
             .eq('owner_user_id', userId)
+            .order('updated_at', { ascending: false })
+            .limit(1)
             .maybeSingle();
 
         let repositoryRow = repository;
@@ -74,14 +77,15 @@ export async function GET(
                 .select('id')
                 .eq('full_name', ghRepo.full_name)
                 .eq('owner_user_id', userId)
+                .limit(1)
                 .maybeSingle();
 
             if (fallbackRepo) {
-                repositoryRow = fallbackRepo as any;
+                repositoryRow = fallbackRepo;
             }
         }
 
-        let scan: any = null;
+        let scan: { id: string; status: string } | null = null;
         if (repositoryRow?.id) {
             const { data: foundScans } = await supabase
                 .from('repo_scans')
@@ -90,7 +94,7 @@ export async function GET(
                 .eq('requested_by_user_id', userId)
                 .order('created_at', { ascending: false })
                 .limit(20);
-            scan = (foundScans || []).find((s: any) => s.status === 'completed') || (foundScans || [])[0] || null;
+            scan = (foundScans || []).find((s) => s.status === 'completed') || (foundScans || [])[0] || null;
         }
 
         const scanIds = scan ? [scan.id] : [];
@@ -104,7 +108,9 @@ export async function GET(
         const { data: snapshot } = await supabase
             .from('scan_snapshots')
             .select('metrics')
-            .eq('repo_scan_id', scan?.id || '')
+            .in('repo_scan_id', scanIds)
+            .order('created_at', { ascending: false })
+            .limit(1)
             .maybeSingle();
 
         const snapshotSmells = Array.isArray(snapshot?.metrics?.findings?.code_smells)
@@ -123,7 +129,7 @@ export async function GET(
         const hasReadme = Boolean(readmeResponse?.data?.content);
 
         const pullRequests = pullsResponse.data;
-        const issues = issuesResponse.data.filter((issue: any) => !issue.pull_request);
+        const issues = issuesResponse.data.filter((issue) => !issue.pull_request);
 
         const weeklyCommits = commitAnalytics.weekly;
 
@@ -172,7 +178,7 @@ export async function GET(
                 contributors: commitAnalytics.contributors,
                 total_last_year: commitAnalytics.totalCommitsLastYear,
             },
-            issues: issues.map((issue: any) => ({
+            issues: issues.map((issue) => ({
                 id: issue.id,
                 number: issue.number,
                 title: issue.title,
@@ -183,11 +189,11 @@ export async function GET(
                 user: issue.user?.login || 'unknown',
             })),
             pull_requests: {
-                open: pullRequests.filter((p: any) => p.state === 'open').length,
-                closed: pullRequests.filter((p: any) => p.state === 'closed').length,
-                merged: pullRequests.filter((p: any) => Boolean(p.merged_at)).length,
+                open: pullRequests.filter((p) => p.state === 'open').length,
+                closed: pullRequests.filter((p) => p.state === 'closed').length,
+                merged: pullRequests.filter((p) => Boolean(p.merged_at)).length,
             },
-            pull_request_list: pullRequests.slice(0, 10).map((pr: any) => ({
+            pull_request_list: pullRequests.slice(0, 10).map((pr) => ({
                 id: pr.id,
                 number: pr.number,
                 title: pr.title,
@@ -216,14 +222,14 @@ export async function GET(
                 },
             },
         });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Details error:', error);
-        if (error.status === 401 || error.message?.includes('Bad credentials')) {
+        if (httpStatus(error) === 401 || errorMessage(error).includes('Bad credentials')) {
             return NextResponse.json(
                 { error: 'GitHub session expired or invalid. Please sign out and sign back in to refresh your connection.' },
                 { status: 401 }
             );
         }
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
     }
 }

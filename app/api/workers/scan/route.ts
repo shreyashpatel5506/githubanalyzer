@@ -1,7 +1,11 @@
 
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
+import { errorMessage } from '@/app/lib/errors';
 import { runAI } from '@/app/lib/ai-client'
+import { extractScore, extractSection, parseAiJson, parseBullets, parseFixPlan } from '@/app/lib/ai-findings'
+import { getUsage } from '@/app/lib/billing'
+import { safeEqual, workerToken } from '@/app/lib/session-token'
 import { scanRepositoryFiles } from '@/app/lib/scanner/codeScanner'
 
 type Finding = {
@@ -35,30 +39,7 @@ function severityToConfidence(severity?: string) {
 }
 
 async function ensureAndIncrementDetailedUsage(supabase: ReturnType<typeof createAdminClient>, userId: string) {
-    const { data: usage } = await supabase
-        .from('usage_meters')
-        .select('id')
-        .eq('user_id', userId)
-        .maybeSingle();
-
-    if (!usage) {
-        await supabase
-            .from('usage_meters')
-            .insert({
-                user_id: userId,
-                period_start: new Date().toISOString().split('T')[0],
-                period_end: new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0],
-                repo_scans: 0,
-                deep_scans: 1,
-                readme_generations: 0,
-                pr_creations: 0,
-                eslint_analyses: 1,
-                code_smell_scans: 1,
-                bug_detections: 1,
-                security_scans: 1,
-            });
-        return;
-    }
+    const usage = await getUsage(supabase, { user_id: userId });
 
     const columns = ['deep_scans', 'eslint_analyses', 'code_smell_scans', 'bug_detections', 'security_scans'];
     for (const column of columns) {
@@ -74,65 +55,19 @@ async function ensureAndIncrementDetailedUsage(supabase: ReturnType<typeof creat
 
 /* ---------------- HELPERS ---------------- */
 
-function parseJsonObject<T>(raw: string, fallback: T): T {
-    try {
-        const cleaned = raw
-            .replace(/```json/gi, '')
-            .replace(/```/g, '')
-            .trim();
-        return JSON.parse(cleaned) as T;
-    } catch {
-        return fallback;
-    }
-}
-
-function extractSection(text: string, title: string) {
-    const regex = new RegExp(`## ${title}[\\s\\S]*?(?=##|$)`, "i");
-    const match = text.match(regex);
-    return match ? match[0].replace(`## ${title}`, "").trim() : "";
-}
-
-function extractScore(text: string, label: string) {
-    const regex = new RegExp(`${label}\\s*:?\\s*(\\d+(?:\\.\\d)?)\\/10`, "i");
-    const match = text.match(regex);
-    if (!match) return 7; // safe motivational default
-    return Math.min(9, Math.max(6, Number(match[1])));
-}
-
-function parseBulletSections(text: string) {
-    if (!text) return [];
-    return text
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((line) => {
-            const m = line.match(/\*\*(.+?)\*\*:?\\s*(.*)/);
-            return m
-                ? { title: m[1], description: m[2] }
-                : { title: "Observation", description: line };
-        });
-}
-
-function parseFixPlan(text: string) {
-    if (!text) return [];
-    return text
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((line) => {
-            const time = line.match(/Hour[s]?\\s*(.*?)(?:\\(|—|-))/i)?.[1] || "Phase";
-            return {
-                phase: time,
-                goal: line,
-                deliverables: [],
-            };
-        });
+function scoreFrom(text: string, label: string) {
+    // Kept between 6 and 9, as the prompt asks. 7 when the AI gave none.
+    return Math.min(9, Math.max(6, extractScore(text, label) ?? 7));
 }
 
 /* ---------------- WORKER API ---------------- */
 
+/** Called only by /api/scan/enqueue, which proves itself with the worker token. */
 export async function POST(req: Request) {
-    const { scanId } = await req.json()
+    if (!safeEqual(req.headers.get('authorization') || '', `Bearer ${workerToken()}`)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+    const { scanId } = await req.json().catch(() => ({}))
 
     if (!scanId) {
         return NextResponse.json({ error: 'Scan ID required' }, { status: 400 })
@@ -253,19 +188,20 @@ Consistent automated analysis builds trust and speeds engineering decisions.
         }
 
         // 4. Parse deepanalysis scores/sections
+        const scoreBlock = extractSection(analysis, "Project Trajectory Scores");
         const scores = {
-            maintainability: extractScore(analysis, "Maintainability"),
-            security: extractScore(analysis, "Security"),
-            documentation: extractScore(analysis, "Documentation"),
-            scalability: extractScore(analysis, "Scalability"),
-            codeQuality: extractScore(analysis, "Code Quality"),
+            maintainability: scoreFrom(scoreBlock, "Maintainability"),
+            security: scoreFrom(scoreBlock, "Security"),
+            documentation: scoreFrom(scoreBlock, "Documentation"),
+            scalability: scoreFrom(scoreBlock, "Scalability"),
+            codeQuality: scoreFrom(scoreBlock, "Code Quality"),
         }
 
         const sections = {
             executiveVerdict: extractSection(analysis, "Overall Verdict"),
-            strengths: parseBulletSections(extractSection(analysis, "Strengths Worth Preserving")),
-            criticalGaps: parseBulletSections(extractSection(analysis, "What Is Blocking This Repo From Being Production-Grade")),
-            areasForImprovement: parseBulletSections(extractSection(analysis, "High-Impact Improvements (No Feature Cuts)")),
+            strengths: parseBullets(extractSection(analysis, "Strengths Worth Preserving")),
+            criticalGaps: parseBullets(extractSection(analysis, "What Is Blocking This Repo From Being Production-Grade")),
+            areasForImprovement: parseBullets(extractSection(analysis, "High-Impact Improvements (No Feature Cuts)")),
             fixPlan48h: parseFixPlan(extractSection(analysis, "48-Hour Maintainer Fix Plan")),
             careerImpact: extractSection(analysis, "Career Impact"),
         }
@@ -316,8 +252,9 @@ Consistent automated analysis builds trust and speeds engineering decisions.
             remediation: s.suggestedFix || 'Apply secure coding practices.',
         }));
 
-        // If real scan returned no findings (e.g., empty repo / unscanned), fall back to AI
-        if (codeSmellRows.length === 0 && bugRows.length === 0 && securityRows.length === 0) {
+        // Ask the AI only when no file could be read. A repository that was scanned
+        // and is clean must not get invented findings.
+        if (realScan.filesAnalyzed === 0 && codeSmellRows.length === 0 && bugRows.length === 0 && securityRows.length === 0) {
             const findingsPrompt = `
 You are generating machine-readable findings for a GitHub repository.
 
@@ -342,7 +279,7 @@ Keep each array 3-8 items. Use realistic paths.`;
 
             try {
                 const findingsRaw = await runAI(findingsPrompt);
-                findings = parseJsonObject(findingsRaw, findings);
+                findings = parseAiJson<typeof findings>(findingsRaw) ?? findings;
             } catch (findingsAiError) {
                 console.warn('[Worker] AI fallback findings generation failed:', findingsAiError)
                 // Keep empty fallback arrays; static scan may still be valid with zero findings.
@@ -399,8 +336,8 @@ Keep each array 3-8 items. Use realistic paths.`;
             if (error) throw new Error(`Failed to insert security issues: ${error.message}`);
         }
 
-        const eslintTotalErrors = bugRows.length + securityRows.filter((r: any) => r.severity === 'high' || r.severity === 'critical').length;
-        const eslintTotalWarnings = codeSmellRows.length + securityRows.filter((r: any) => r.severity === 'medium' || r.severity === 'low').length;
+        const eslintTotalErrors = bugRows.length + securityRows.filter((r) => r.severity === 'high').length;
+        const eslintTotalWarnings = codeSmellRows.length + securityRows.filter((r) => r.severity === 'medium' || r.severity === 'low').length;
 
         await supabase.from('eslint_reports').insert({
             repo_scan_id: scanId,
@@ -471,18 +408,20 @@ Keep each array 3-8 items. Use realistic paths.`;
         await supabase.from('repo_scans').update({
             status: 'completed',
             completed_at: new Date().toISOString(),
+            error_message: null,
         }).eq('id', scanId);
 
         console.log(`[Worker] Analysis completed for ${scanId}. Files analyzed: ${realScan.filesAnalyzed}, Smells: ${realScan.smells.length}`);
         return NextResponse.json({ success: true });
 
-    } catch (error: any) {
+    } catch (error: unknown) {
+        const message = errorMessage(error, 'Scan failed');
         console.error('Worker failed:', error);
         await supabase.from('repo_scans').update({
             status: 'failed',
-            error_message: error.message,
+            error_message: message,
         }).eq('id', scanId);
 
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

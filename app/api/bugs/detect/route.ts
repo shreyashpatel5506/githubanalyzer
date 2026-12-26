@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { checkAndIncrementLimit, hasFeatureAccess } from '@/app/lib/billing'
+import { errorStatus, runWithLimit, hasFeatureAccess } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
+import { parseAiList } from '@/app/lib/ai-findings'
 import { runAI } from '@/app/lib/ai-client'
 import { getSessionUser } from '@/app/lib/auth-server'
 
@@ -23,8 +24,6 @@ export async function POST(req: Request) {
         if (!hasFeatureAccess(plan, 'bug_detection')) {
             return NextResponse.json({ error: 'Upgrade to PRO for Bug Detection' }, { status: 403 })
         }
-
-        await checkAndIncrementLimit(userId, plan, 'bug_detection', 'bug_detections')
 
         const { data: scan } = await supabase
             .from('repo_scans')
@@ -59,30 +58,22 @@ Return JSON array:
   }
 ]`
 
-        const analysis = await runAI(prompt)
+        const bugs = await runWithLimit(userId, plan, 'bug_detection', async () => parseAiList(await runAI(prompt)), supabase)
 
-        let bugs: any[] = [];
-        try {
-            bugs = analysis ? JSON.parse(analysis) : []
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'JSON parse error';
-            console.warn(`[Bug Detection] Failed to parse AI response: ${message}`);
-            bugs = []
-        }
-
-        for (const bug of bugs) {
-            await supabase.from('bugs').insert({
+        if (bugs.length > 0) {
+            const { error } = await supabase.from('bugs').insert(bugs.map((bug) => ({
                 repo_scan_id: scanId,
                 file_path: bug.file_path,
-                description: bug.description,
+                description: bug.description || 'Potential bug detected.',
                 confidence_score: bug.confidence_score
-            })
+            })))
+            if (error) throw new Error('The bug report could not be saved.')
         }
 
         return NextResponse.json({ success: true, bugsFound: bugs.length })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Bug detection error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
     }
 }

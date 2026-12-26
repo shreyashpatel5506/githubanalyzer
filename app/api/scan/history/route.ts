@@ -54,7 +54,8 @@ export async function GET(request: Request) {
             query = query.limit(50);
         }
 
-        const { data: scans } = await query;
+        const { data: scans, error } = await query;
+        if (error) throw new Error(error.message);
 
         if (!scans) {
             return NextResponse.json({ scans: [] });

@@ -1,197 +1,61 @@
 import { NextResponse } from 'next/server';
-import { createAdminClient } from '@/app/lib/supabase';
-import { PLAN_LIMITS } from '@/app/lib/billing';
-import { resolveUserPlan } from '@/app/lib/entitlements';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { getUsage } from '@/app/lib/billing';
+import { getEntitlement } from '@/app/lib/entitlements';
+import { PLAN_LIMITS } from '@/app/lib/plans';
+import { ensureProfile } from '@/app/lib/profile-server';
+import { createAdminClient } from '@/app/lib/supabase';
 
 export async function GET() {
     try {
         const sessionUser = await getSessionUser();
+        if (!sessionUser) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-        if (!sessionUser?.userId) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
-
-        const userId = sessionUser.userId;
-
+        const { userId } = sessionUser;
         const supabase = createAdminClient();
-        const userEmail = sessionUser.email || `${userId}@placeholder.local`;
-        const defaultDisplayName = sessionUser.fullName || userEmail.split('@')[0] || 'User';
+        const profile = await ensureProfile(sessionUser, supabase);
 
-        // Get or create user profile
-        const { data: existingProfile, error: profileLookupError } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', userId)
-            .maybeSingle();
+        const usage = await getUsage(supabase, { user_id: userId });
+        const periodStart = new Date();
+        periodStart.setUTCDate(1);
+        periodStart.setUTCHours(0, 0, 0, 0);
 
-        let profile = existingProfile;
-
-        if (profileLookupError || !profile) {
-            // Create profile if it doesn't exist
-            const { data: newProfile, error: profileInsertError } = await supabase
-                .from('profiles')
-                .insert({
-                    id: userId,
-                    email: userEmail,
-                    full_name: defaultDisplayName,
-                    avatar_url: sessionUser.avatarUrl,
-                    last_login_at: new Date().toISOString(),
-                    subscription_plan: 'free',
-                })
-                .select()
-                .single();
-
-            if (profileInsertError) {
-                return NextResponse.json({ error: profileInsertError.message }, { status: 500 });
-            }
-
-            profile = newProfile;
-        }
-
-        if (!profile) {
-            return NextResponse.json({
-                user: {
-                    username: defaultDisplayName,
-                    email: userEmail,
-                    avatar: sessionUser.avatarUrl || '/default-avatar.png',
-                },
-                plan: 'free',
-                limits: {
-                    repo_scan: { used: 0, limit: 5 },
-                    profile_scan: { used: 0, limit: 1 },
-                    readme_generation: { used: 0, limit: 3 },
-                    eslint_analysis: { used: 0, limit: 5 },
-                    code_smell_scan: { used: 0, limit: 0 },
-                    bug_detection_usage: { used: 0, limit: 0 },
-                    security_scan_usage: { used: 0, limit: 0 },
-                    bug_detection: false,
-                    security_scan: false,
-                    pr_publish: false,
-                },
-                resetInHours: 720,
-            });
-        }
-
-        const planKey = await resolveUserPlan(userId, supabase);
-        const limits = PLAN_LIMITS[planKey as keyof typeof PLAN_LIMITS];
-
-        // Calculate usage for current month
-        const startOfMonth = new Date();
-        startOfMonth.setDate(1);
-        startOfMonth.setHours(0, 0, 0, 0);
-
-        const [repoScans, profileScans, readmeGens, userScans, usageMeter] = await Promise.all([
-            supabase
-                .from('repo_scans')
-                .select('*', { count: 'exact', head: true })
-                .eq('requested_by_user_id', userId)
-                .gte('created_at', startOfMonth.toISOString()),
-            supabase
-                .from('scanned_profiles')
+        const [entitlement, profileScans] = await Promise.all([
+            getEntitlement(userId, supabase),
+            supabase.from('scanned_profiles')
                 .select('*', { count: 'exact', head: true })
                 .eq('scanned_by_user_id', userId)
-                .gte('created_at', startOfMonth.toISOString()),
-            supabase
-                .from('readme_generations')
-                .select('*', { count: 'exact', head: true })
-                .eq('generated_by_user_id', userId)
-                .gte('created_at', startOfMonth.toISOString()),
-            supabase
-                .from('repo_scans')
-                .select('id')
-                .eq('requested_by_user_id', userId)
-                .gte('created_at', startOfMonth.toISOString()),
-            supabase
-                .from('usage_meters')
-                .select('*')
-                .eq('user_id', userId)
-                .maybeSingle(),
+                .gte('created_at', periodStart.toISOString()),
         ]);
 
-        const scanIds = (userScans.data || []).map((scan: { id: string }) => scan.id);
-
-        let eslintAnalysesCount = 0;
-        if (scanIds.length > 0) {
-            const { count } = await supabase
-                .from('eslint_reports')
-                .select('*', { count: 'exact', head: true })
-                .in('repo_scan_id', scanIds);
-
-            eslintAnalysesCount = count || 0;
-        }
-
-        // Calculate hours until next month
-        const now = new Date();
-        const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-        const resetInHours = Math.ceil((nextMonth.getTime() - now.getTime()) / (1000 * 60 * 60));
+        const limits = PLAN_LIMITS[entitlement.plan];
+        const resetMs = new Date(`${usage.period_end}T00:00:00Z`).getTime() - Date.now();
 
         return NextResponse.json({
             user: {
-                username: profile.full_name || defaultDisplayName,
-                email: profile.email || userEmail,
-                avatar: profile.avatar_url || sessionUser.avatarUrl || '/default-avatar.png',
+                username: profile.full_name || sessionUser.fullName || 'User',
+                email: sessionUser.email || profile.email || '',
+                avatar: profile.avatar_url || sessionUser.avatarUrl || '/default-avatar.svg',
             },
-            plan: planKey,
+            plan: entitlement.plan,
+            planEndsAt: entitlement.endsAt,
             limits: {
-                repo_scan: {
-                    used: usageMeter.data?.repo_scans ?? repoScans.count ?? 0,
-                    limit: limits.repo_scan,
-                },
-                profile_scan: {
-                    used: profileScans.count || 0,
-                    limit: limits.profile_scan,
-                },
-                readme_generation: {
-                    used: usageMeter.data?.readme_generations ?? readmeGens.count ?? 0,
-                    limit: limits.readme_generation,
-                },
-                eslint_analysis: {
-                    used: usageMeter.data?.eslint_analyses ?? eslintAnalysesCount,
-                    limit: limits.eslint_analysis,
-                },
-                code_smell_scan: {
-                    used: usageMeter.data?.code_smell_scans ?? 0,
-                    limit: limits.deep_code_smell_scan,
-                },
-                bug_detection_usage: {
-                    used: usageMeter.data?.bug_detections ?? 0,
-                    limit: limits.deep_code_smell_scan,
-                },
-                security_scan_usage: {
-                    used: usageMeter.data?.security_scans ?? 0,
-                    limit: limits.deep_code_smell_scan,
-                },
+                repo_scan: { used: usage.repo_scans || 0, limit: limits.repo_scan },
+                profile_scan: { used: profileScans.count || 0, limit: limits.profile_scan },
+                readme_generation: { used: usage.readme_generations || 0, limit: limits.readme_generation },
+                eslint_analysis: { used: usage.eslint_analyses || 0, limit: limits.eslint_analysis },
+                code_smell_scan: { used: usage.code_smell_scans || 0, limit: limits.deep_code_smell_scan },
+                bug_detection_usage: { used: usage.bug_detections || 0, limit: limits.deep_code_smell_scan },
+                security_scan_usage: { used: usage.security_scans || 0, limit: limits.deep_code_smell_scan },
                 bug_detection: limits.bug_detection,
                 security_scan: limits.security_scan,
                 pr_publish: limits.pr_publish,
             },
-            resetInHours,
-        });
-    } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
+            resetInHours: Math.max(0, Math.ceil(resetMs / 3_600_000)),
+        }, { headers: { 'Cache-Control': 'no-store' } });
+    } catch (error) {
+        // No plan in this answer: a failed lookup must not look like the Free plan.
         console.error('Profile fetch error:', error);
-        return NextResponse.json({
-            error: message,
-            user: {
-                username: 'User',
-                email: '',
-                avatar: '/default-avatar.png',
-            },
-            plan: 'free',
-            limits: {
-                repo_scan: { used: 0, limit: 5 },
-                profile_scan: { used: 0, limit: 1 },
-                readme_generation: { used: 0, limit: 3 },
-                eslint_analysis: { used: 0, limit: 5 },
-                code_smell_scan: { used: 0, limit: 0 },
-                bug_detection_usage: { used: 0, limit: 0 },
-                security_scan_usage: { used: 0, limit: 0 },
-                bug_detection: false,
-                security_scan: false,
-                pr_publish: false,
-            },
-            resetInHours: 720,
-        });
+        return NextResponse.json({ error: 'We could not load your profile. Please try again.' }, { status: 500 });
     }
 }

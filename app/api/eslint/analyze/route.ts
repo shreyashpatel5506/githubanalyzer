@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { checkAndIncrementLimit } from '@/app/lib/billing'
+import { errorStatus, runWithLimit } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
+import { parseAiJson } from '@/app/lib/ai-findings'
 import { runAI } from '@/app/lib/ai-client'
 import { getSessionUser } from '@/app/lib/auth-server'
+
+type EslintAnalysis = {
+    total_errors?: number
+    total_warnings?: number
+    rule_summary?: Record<string, number>
+    raw_output?: unknown[]
+}
 
 export async function POST(req: Request) {
     try {
@@ -18,9 +26,6 @@ export async function POST(req: Request) {
         const supabase = createAdminClient()
 
         const plan = await resolveUserPlan(userId, supabase)
-
-        // Check limit
-        await checkAndIncrementLimit(userId, plan, 'eslint_analysis', 'eslint_analyses')
 
         // Get scan and repo details
         const { data: scan } = await supabase
@@ -64,45 +69,30 @@ Provide a JSON response with this structure:
 
 Focus on: unused variables, console statements, missing error handling, code complexity.`
 
-        const analysis = await runAI(prompt)
-
-        // Parse AI response
-        let parsedData: any;
-        try {
-            parsedData = analysis ? JSON.parse(analysis) : {
-                total_errors: 0,
-                total_warnings: 5,
-                rule_summary: { "code-quality": 5 },
-                raw_output: []
-            }
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'JSON parse error';
-            console.warn(`[ESLint Analysis] Failed to parse AI response: ${message}`);
-            parsedData = {
-                total_errors: 0,
-                total_warnings: 5,
-                rule_summary: { "code-quality": 5 },
-                raw_output: []
-            }
-        }
+        const parsedData = await runWithLimit(userId, plan, 'eslint_analysis', async () => {
+            const parsed = parseAiJson<EslintAnalysis>(await runAI(prompt))
+            if (!parsed || Array.isArray(parsed)) throw new Error('The AI returned an unreadable answer. Please try again.')
+            return parsed
+        }, supabase)
 
         // Store in database
-        const { data: report } = await supabase
+        const { data: report, error } = await supabase
             .from('eslint_reports')
             .insert({
                 repo_scan_id: scanId,
-                total_errors: parsedData.total_errors,
-                total_warnings: parsedData.total_warnings,
-                rule_summary: parsedData.rule_summary,
-                raw_output: parsedData.raw_output
+                total_errors: parsedData.total_errors ?? 0,
+                total_warnings: parsedData.total_warnings ?? 0,
+                rule_summary: parsedData.rule_summary ?? {},
+                raw_output: parsedData.raw_output ?? []
             })
             .select()
             .single()
+        if (error) throw new Error('The ESLint report could not be saved.')
 
         return NextResponse.json({ success: true, report })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('ESLint analysis error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
     }
 }

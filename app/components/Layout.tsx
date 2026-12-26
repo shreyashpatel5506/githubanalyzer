@@ -3,6 +3,7 @@
 import { Sparkles, Menu, X, Github, ShieldCheck, Crown } from "lucide-react";
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { useProfile } from "@/app/lib/use-profile";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
 
 function PlanBadge({ tier }: { tier: string }) {
@@ -27,20 +28,8 @@ function PlanBadge({ tier }: { tier: string }) {
 
 export default function Layout({ children }: { children: React.ReactNode }) {
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-    const { isSignedIn, user } = useSessionAuth();
-    const [plan, setPlan] = useState<string>("free");
-
-    // Fetch user profile and plan on mount
-    useEffect(() => {
-        if (isSignedIn && user?.userId) {
-            fetch('/api/profile')
-                .then(res => res.json())
-                .then(data => {
-                    if (data.plan) setPlan(data.plan);
-                })
-                .catch(err => console.error("Profile fetch failed", err));
-        }
-    }, [isSignedIn, user?.userId]);
+    const { isLoaded, isSignedIn, user } = useSessionAuth();
+    const plan = useProfile(isSignedIn).data?.plan ?? "free";
 
     useEffect(() => {
         const handleEscape = (e: KeyboardEvent) => {
@@ -100,7 +89,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                                         className="flex items-center gap-3 p-1 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 transition"
                                     >
                                         <img
-                                            src={user.avatarUrl || '/default-avatar.png'}
+                                            src={user.avatarUrl || '/default-avatar.svg'}
                                             className="w-8 h-8 rounded-full ring-2 ring-emerald-500/20"
                                             alt="profile"
                                         />
@@ -109,7 +98,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                             ) : (
                                 <a
                                     href="/api/auth/github/start?next=/repos"
-                                    className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition shadow-md hover:shadow-emerald-500/20"
+                                    className={`${isLoaded ? "" : "invisible"} flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-lg transition shadow-md hover:shadow-emerald-500/20`}
                                 >
                                     <Github className="w-4 h-4" />
                                     <span>Continue with GitHub</span>
@@ -120,6 +109,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                         {/* Mobile menu button */}
                         <button
                             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+                            aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+                            aria-expanded={mobileMenuOpen}
                             className="md:hidden p-2 rounded-lg text-gray-600 hover:text-gray-900 hover:bg-gray-100 dark:text-gray-300 dark:hover:text-white dark:hover:bg-gray-800 transition-colors z-60"
                         >
                             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -133,7 +124,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 className={`fixed inset-0 bg-black/60 z-40 md:hidden transition-opacity duration-300 ${mobileMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
                 onClick={() => setMobileMenuOpen(false)}
             />
-            <div className={`fixed top-0 left-0 h-full w-80 bg-white dark:bg-gray-900 shadow-2xl z-50 md:hidden transform transition-transform duration-300 ease-out border-r border-gray-200 dark:border-gray-800 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
+            <div className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] overflow-y-auto bg-white dark:bg-gray-900 shadow-2xl z-50 md:hidden transform transition-transform duration-300 ease-out border-r border-gray-200 dark:border-gray-800 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 dark:border-gray-800">
                     <Link href="/" className="flex items-center space-x-3" onClick={() => setMobileMenuOpen(false)}>
                         <div className="flex items-center justify-center w-8 h-8 bg-emerald-600 rounded-lg">
@@ -143,7 +134,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                             ClarityCode
                         </span>
                     </Link>
-                    <button onClick={() => setMobileMenuOpen(false)} className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg">
+                    <button onClick={() => setMobileMenuOpen(false)} aria-label="Close menu" className="p-2 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg">
                         <X className="w-5 h-5" />
                     </button>
                 </div>
@@ -171,7 +162,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                                 className="mt-4 flex items-center w-full gap-3 p-3 rounded-2xl bg-gray-50 dark:bg-gray-800/50 hover:bg-gray-100 dark:hover:bg-gray-800 transition border border-gray-200 dark:border-gray-700"
                             >
                                 <img
-                                    src={user.avatarUrl || '/default-avatar.png'}
+                                    src={user.avatarUrl || '/default-avatar.svg'}
                                     className="w-10 h-10 rounded-full"
                                     alt="profile"
                                 />
@@ -187,7 +178,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                         <div className="px-4">
                             <a
                                 href="/api/auth/github/start?next=/repos"
-                                className="w-full flex justify-center py-3 bg-emerald-600 text-white rounded-xl font-bold shadow-lg shadow-emerald-600/20"
+                                className={`${isLoaded ? "" : "invisible"} w-full flex justify-center py-3 bg-emerald-600 text-white rounded-xl font-bold shadow-lg shadow-emerald-600/20`}
                             >
                                 Continue with GitHub
                             </a>
