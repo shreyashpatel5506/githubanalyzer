@@ -21,11 +21,13 @@ type GitHubData = {
   recentActivity: { commits: number; activeRepositories: number };
   analysis?: Analysis;
   fetchedWithAuth?: boolean;
+  /** Account that loaded this data, null for a guest. */
+  viewerId?: string | null;
 };
 
 export default function HomePage() {
   const router = useRouter();
-  const { isSignedIn, isLoaded } = useSessionAuth();
+  const { isSignedIn, isLoaded, user } = useSessionAuth();
   const started = useRef(false);
 
   const [data, setData] = useState<GitHubData | null>(null);
@@ -59,6 +61,7 @@ export default function HomePage() {
       const payload = {
         ...result,
         fetchedWithAuth: includePrivate,
+        viewerId: user?.userId ?? null,
       };
 
       setData(payload);
@@ -120,6 +123,11 @@ export default function HomePage() {
       localStorage.removeItem("githubData");
     }
     if (!cached?.profile?.username || !cached.pullRequests || !cached.recentActivity) cached = null;
+    // Saved by another account in this browser. Data a guest loaded is public and may stay.
+    if (cached?.fetchedWithAuth && cached.viewerId !== user?.userId) {
+      localStorage.removeItem("githubData");
+      cached = null;
+    }
 
     const requested = new URLSearchParams(window.location.search).get("user") || cached?.profile.username;
     if (!requested) return;
