@@ -1,66 +1,28 @@
 import { NextResponse } from 'next/server';
-import { createAdminClient } from '@/app/lib/supabase';
-import { setUserPlan } from '@/app/lib/entitlements';
-import { PLAN_LIMITS, syncPlansCatalog } from '@/app/lib/billing';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { switchToFree } from '@/app/lib/entitlements';
+import { isPlanKey } from '@/app/lib/plans';
+import { ensureProfile } from '@/app/lib/profile-server';
+import { createAdminClient } from '@/app/lib/supabase';
 
+/** Moves the signed-in user to the Free plan. Paid plans go through PayPal. */
 export async function POST(req: Request) {
     try {
         const user = await getSessionUser();
+        if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-        if (!user?.userId) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
-
-        const body = await req.json().catch(() => ({}));
-        const { planKey } = body;
-
-        if (!planKey || !(planKey in PLAN_LIMITS)) {
-            return NextResponse.json({ error: 'Invalid plan selected' }, { status: 400 });
-        }
-
+        const { planKey } = await req.json().catch(() => ({})) as { planKey?: unknown };
+        if (!isPlanKey(planKey)) return NextResponse.json({ error: 'Invalid plan selected' }, { status: 400 });
         if (planKey !== 'free') {
-            return NextResponse.json({
-                error: 'Paid plans now require PayPal payment flow. Use /api/payments/paypal/create-order.',
-            }, { status: 400 });
-        }
-
-        const userEmail = user.email;
-        if (!userEmail) {
-            return NextResponse.json({ error: 'No email found for this account' }, { status: 400 });
+            return NextResponse.json({ error: 'Paid plans are activated by a PayPal payment.' }, { status: 400 });
         }
 
         const supabase = createAdminClient();
-
-        await syncPlansCatalog();
-
-        await supabase
-            .from('profiles')
-            .upsert(
-                {
-                    id: user.userId,
-                    email: userEmail,
-                    full_name: user.fullName || 'User',
-                    avatar_url: user.avatarUrl,
-                    last_login_at: new Date().toISOString(),
-                    updated_at: new Date().toISOString(),
-                },
-                { onConflict: 'id' }
-            );
-
-        await setUserPlan(user.userId, planKey, 'active', supabase);
-
-        return NextResponse.json({
-            success: true,
-            planKey,
-            message: 'Plan switched to free',
-        });
-
-    } catch (error: any) {
-        console.error('[CHECKOUT ERROR]:', error);
-        return NextResponse.json({
-            error: 'Failed to initiate checkout',
-            details: error.message
-        }, { status: 500 });
+        await ensureProfile(user, supabase);
+        await switchToFree(user.userId, supabase);
+        return NextResponse.json({ success: true, planKey, message: 'You are now on the Free plan.' });
+    } catch (error) {
+        console.error('[PLAN SWITCH]', error);
+        return NextResponse.json({ error: 'We could not change your plan. Please try again.' }, { status: 500 });
     }
 }

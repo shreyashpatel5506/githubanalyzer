@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getGitHubTokenForCurrentUser } from "@/app/lib/github-server";
 
 /* ================== CONSTANTS ================== */
 const GITHUB_API = "https://api.github.com";
@@ -6,6 +7,17 @@ const GITHUB_GRAPHQL = "https://api.github.com/graphql";
 const GITHUB_API_VERSION = "2022-11-28";
 const REPOS_PER_PAGE = 100;
 const MAX_REPOS_TO_FETCH = 100;
+
+/** The fields of GitHub's REST answers that are used here. */
+type GitHubRepo = {
+    id: number; name: string; description: string | null; language: string | null; topics?: string[];
+    stargazers_count: number; forks_count: number; fork: boolean; archived: boolean; disabled: boolean;
+    pushed_at: string; updated_at: string;
+};
+type GitHubProfile = {
+    id: number; login: string; name: string | null; bio: string | null; avatar_url: string; html_url: string;
+    followers: number; following: number; public_repos: number; created_at: string; location: string | null; blog: string | null;
+};
 
 /* ================== HEADERS ================== */
 
@@ -26,7 +38,7 @@ function getAuthHeaders(token: string | null) {
 
 /* ================== HELPERS ================== */
 
-function validateUsername(username: any) {
+function validateUsername(username: unknown) {
     if (!username || typeof username !== "string") {
         return { valid: false, error: "Username is required" };
     }
@@ -49,13 +61,17 @@ async function handleGitHubResponse(res: Response, context: string) {
         return { error: true, status: 404, message: "User not found" };
     }
 
-    if (!res.ok) {
-        const text = await res.text();
+    if (res.status === 403 || res.status === 429) {
         return {
             error: true,
-            status: res.status,
-            message: `${context}: ${text}`,
+            status: 429,
+            message: "GitHub is limiting requests right now. Sign in with GitHub or try again in a few minutes.",
         };
+    }
+
+    if (!res.ok) {
+        console.error(`[GITHUB] ${context}: ${res.status}`);
+        return { error: true, status: 502, message: "GitHub could not be reached. Please try again." };
     }
 
     const data = await res.json();
@@ -64,7 +80,7 @@ async function handleGitHubResponse(res: Response, context: string) {
 
 /* ================== GRAPHQL (AUTH ONLY) ================== */
 
-async function fetchExactContributions(username: string, headers: any) {
+async function fetchExactContributions(username: string, headers: HeadersInit) {
     const fromDate = new Date(
         Date.now() - 90 * 24 * 60 * 60 * 1000,
     ).toISOString();
@@ -105,8 +121,8 @@ async function fetchExactContributions(username: string, headers: any) {
 
 /* ================== FETCH REPOS ================== */
 
-async function fetchAllRepos({ username, headers }: { username: string; headers: any }) {
-    let repos: any[] = [];
+async function fetchAllRepos({ username, headers }: { username: string; headers: HeadersInit }) {
+    const repos: GitHubRepo[] = [];
     let page = 1;
 
     const baseUrl = `${GITHUB_API}/users/${username}/repos?visibility=public`;
@@ -130,82 +146,49 @@ async function fetchAllRepos({ username, headers }: { username: string; headers:
     return repos.slice(0, MAX_REPOS_TO_FETCH);
 }
 
-async function estimateCommits(username: string, repos: any[]) {
-    let commits = 0;
-
-    for (const repo of repos.slice(0, 10)) {
-        const res = await fetch(
-            `${GITHUB_API}/repos/${username}/${repo.name}/commits?author=${username}&per_page=1`,
-            { headers: publicHeaders },
-        );
-
-        if (!res.ok) continue;
-
-        const link = res.headers.get("link");
-        if (link?.includes('rel="last"')) {
-            const match = link.match(/page=(\d+)>; rel="last"/);
-            if (match) commits += parseInt(match[1], 10);
-        } else {
-            const data = await res.json();
-            if (Array.isArray(data)) commits += data.length;
-        }
-    }
-
-    return commits;
+/** Total items of a per_page=1 list: the last page number, or the items on the only page. */
+async function countItems(url: string, headers: HeadersInit): Promise<number> {
+    const res = await fetch(url, { headers });
+    if (!res.ok) return 0;
+    const lastPage = res.headers.get("link")?.match(/[?&]page=(\d+)[^>]*>; rel="last"/);
+    if (lastPage) return parseInt(lastPage[1], 10);
+    const items = await res.json();
+    return Array.isArray(items) ? items.length : 0;
 }
 
-async function estimatePRBreakdown(username: string, repos: any[]) {
-    let open = 0;
-    let merged = 0;
+const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
-    for (const repo of repos.slice(0, 10)) {
-        const openRes = await fetch(
-            `${GITHUB_API}/repos/${username}/${repo.name}/pulls?state=open&per_page=1`,
-            { headers: publicHeaders },
-        );
+async function estimateCommits(username: string, repos: GitHubRepo[], headers: HeadersInit) {
+    return sum(await Promise.all(repos.slice(0, 10).map((repo) =>
+        countItems(`${GITHUB_API}/repos/${username}/${repo.name}/commits?author=${username}&per_page=1`, headers))));
+}
 
-        if (openRes.ok) {
-            const link = openRes.headers.get("link");
-            if (link?.includes('rel="last"')) {
-                const match = link.match(/page=(\d+)>; rel="last"/);
-                if (match) open += parseInt(match[1], 10);
-            }
-        }
-
-        const closedRes = await fetch(
-            `${GITHUB_API}/repos/${username}/${repo.name}/pulls?state=closed&per_page=30`,
-            { headers: publicHeaders },
-        );
-
-        if (closedRes.ok) {
-            const pulls = await closedRes.json();
-            if (Array.isArray(pulls)) {
-                for (const pr of pulls) {
-                    if (pr.merged_at) merged++;
-                }
-            }
-        }
-    }
-
-    return {
-        total: open + merged,
-        open,
-        merged,
-    };
+async function estimatePRBreakdown(username: string, repos: GitHubRepo[], headers: HeadersInit) {
+    const top = repos.slice(0, 10);
+    const [open, merged] = await Promise.all([
+        Promise.all(top.map((repo) =>
+            countItems(`${GITHUB_API}/repos/${username}/${repo.name}/pulls?state=open&per_page=1`, headers))),
+        Promise.all(top.map(async (repo) => {
+            const res = await fetch(`${GITHUB_API}/repos/${username}/${repo.name}/pulls?state=closed&per_page=30`, { headers });
+            const pulls = res.ok ? await res.json() : [];
+            return Array.isArray(pulls) ? pulls.filter((pull) => pull.merged_at).length : 0;
+        })),
+    ]);
+    return { open: sum(open), merged: sum(merged), total: sum(open) + sum(merged) };
 }
 
 /* ================== NORMALIZERS ================== */
 
 const ACTIVE_DAYS_THRESHOLD = 90;
 
-function isRepoActive(repo: any) {
+function isRepoActive(repo: GitHubRepo) {
     if (repo.archived || repo.disabled) return false;
     const lastPush = new Date(repo.pushed_at).getTime();
     const cutoff = Date.now() - ACTIVE_DAYS_THRESHOLD * 86400000;
     return lastPush >= cutoff;
 }
 
-function normalizeProfile(p: any) {
+function normalizeProfile(p: GitHubProfile) {
     return {
         id: p.id,
         username: p.login,
@@ -222,7 +205,7 @@ function normalizeProfile(p: any) {
     };
 }
 
-function normalizeRepos(repos: any[]) {
+function normalizeRepos(repos: GitHubRepo[]) {
     return repos
         .filter((r) => !r.fork)
         .map((r) => ({
@@ -253,10 +236,19 @@ export async function POST(req: Request) {
 
         const cleanUsername = validation.username!;
 
-        // ✅ PROFILE (PUBLIC)
-        const profileRes = await fetch(`${GITHUB_API}/users/${cleanUsername}`, {
-            headers: publicHeaders,
-        });
+        // "session" means: use the GitHub token of the signed-in user. Guests can
+        // share an optional server token, which raises GitHub's hourly limit.
+        let token = accessToken === "session" ? (await getGitHubTokenForCurrentUser()).token : null;
+        token ||= process.env.GITHUB_TOKEN || null;
+
+        const fetchProfile = () =>
+            fetch(`${GITHUB_API}/users/${cleanUsername}`, { headers: getAuthHeaders(token) });
+        let profileRes = await fetchProfile();
+        if (profileRes.status === 401 && token) {
+            // The saved token was revoked. Public data still works without it.
+            token = null;
+            profileRes = await fetchProfile();
+        }
 
         const profileResult = await handleGitHubResponse(
             profileRes,
@@ -270,34 +262,19 @@ export async function POST(req: Request) {
             );
         }
 
+        const authHeaders = getAuthHeaders(token);
         const repos = await fetchAllRepos({
             username: cleanUsername,
-            headers: publicHeaders,
+            headers: authHeaders,
         });
         const normalizedRepos = normalizeRepos(repos);
-        const authHeaders = getAuthHeaders(accessToken);
 
         let totalPR = 0;
         let openPR = 0;
         let mergedPR = 0;
         let graphStats;
 
-        if (accessToken && accessToken !== "session") { // "session" token logic depends on how we handle auth in frontend
-            // If accessToken is "session", we might need to get the real token from the session if available or treat as guest
-            // For now, I'll stick to logic that if it's a real token, we use it. 
-            // If it's "session" (which is what I put in frontend), we probably need to fetch the user's provider token from Clerk?
-            // But I cannot easily get provider token from server component without extra setup.
-            // So for now, I will treat "session" as "guest" or fail gracefully if we want auth features.
-            // The original code passed `accessToken` from frontend. In my ported frontend I passed `"session"` if `includePrivate` was true.
-            // But I didn't implement the token retrieval logic.
-            // I'll stick to guest mode logic if accessToken is not a valid GH token string.
-            // Actually, I'll just check if it's a real token.
-        }
-
-        // For this port, I'll assume we use guest logic (scraping/estimation) unless a real token is passed.
-        // The original code seemed to expect a token for better stats.
-
-        if (accessToken && accessToken !== "session") {
+        if (token) {
             const [totalPRRes, mergedPRRes, openPRRes, graphStatsRaw] =
                 await Promise.all([
                     fetch(
@@ -325,8 +302,8 @@ export async function POST(req: Request) {
                 totalIssueContributions: 0,
             };
         } else {
-            const prEstimate = await estimatePRBreakdown(cleanUsername, repos);
-            const commitEstimate = await estimateCommits(cleanUsername, repos);
+            const prEstimate = await estimatePRBreakdown(cleanUsername, repos, authHeaders);
+            const commitEstimate = await estimateCommits(cleanUsername, repos, authHeaders);
 
             totalPR = prEstimate.total;
             openPR = prEstimate.open;
@@ -354,7 +331,7 @@ export async function POST(req: Request) {
                 issues: graphStats.totalIssueContributions,
                 activeRepositories: normalizedRepos.filter((r) => r.isActive).length,
             },
-            authMode: accessToken && accessToken !== "session" ? "authenticated" : "guest",
+            authMode: token ? "authenticated" : "guest",
         });
     } catch (err) {
         console.error(err);

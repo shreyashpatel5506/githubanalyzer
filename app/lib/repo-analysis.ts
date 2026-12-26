@@ -8,6 +8,19 @@ export type NormalizedFinding = {
   source: 'db' | 'snapshot';
 };
 
+/** A row of code_smells, bugs or security_issues. Each table has only some of the columns. */
+type FindingRow = {
+  id?: string; file_path?: string | null; line?: number | null; severity?: string | null; rule_id?: string | null;
+  message?: string | null; description?: string | null; confidence_score?: number | string | null;
+  issue_type?: string | null; remediation?: string | null; suggested_fix?: string | null;
+} | null | undefined;
+
+type SnapshotFinding = {
+  id?: string; fileName?: string; file_path?: string; line?: number | string; severity?: string;
+  explanation?: string; message?: string; suggestedFix?: string; suggested_fix?: string;
+} | null;
+type SnapshotMetrics = { findings?: Record<string, unknown> } | null | undefined;
+
 const severityOrder: Record<string, number> = {
   critical: 0,
   high: 1,
@@ -32,7 +45,7 @@ export function sortBySeverity<T extends { severity?: string }>(items: T[]): T[]
   });
 }
 
-export function normalizeCodeSmellRow(row: any): NormalizedFinding {
+export function normalizeCodeSmellRow(row: FindingRow): NormalizedFinding {
   const rule = row?.rule_id ? ` (${row.rule_id})` : '';
   return {
     id: String(row?.id || crypto.randomUUID()),
@@ -47,7 +60,7 @@ export function normalizeCodeSmellRow(row: any): NormalizedFinding {
   };
 }
 
-export function normalizeBugRow(row: any): NormalizedFinding {
+export function normalizeBugRow(row: FindingRow): NormalizedFinding {
   const score = Number(row?.confidence_score ?? 0.5);
   const severity = score >= 0.85 ? 'high' : score >= 0.6 ? 'medium' : 'low';
   return {
@@ -63,7 +76,7 @@ export function normalizeBugRow(row: any): NormalizedFinding {
   };
 }
 
-export function normalizeSecurityRow(row: any): NormalizedFinding {
+export function normalizeSecurityRow(row: FindingRow): NormalizedFinding {
   const issueType = row?.issue_type ? ` (${row.issue_type})` : '';
   return {
     id: String(row?.id || crypto.randomUUID()),
@@ -79,11 +92,11 @@ export function normalizeSecurityRow(row: any): NormalizedFinding {
   };
 }
 
-export function findingsFromSnapshot(metrics: any, key: 'code_smells' | 'bugs' | 'security_issues'): NormalizedFinding[] {
+export function findingsFromSnapshot(metrics: SnapshotMetrics, key: 'code_smells' | 'bugs' | 'security_issues'): NormalizedFinding[] {
   const raw = metrics?.findings?.[key];
   if (!Array.isArray(raw)) return [];
 
-  return raw.map((f: any, idx: number) => ({
+  return raw.map((f: SnapshotFinding, idx: number) => ({
     id: String(f?.id || `snapshot-${key}-${idx}`),
     fileName: f?.fileName || f?.file_path || 'unknown',
     line: Number(f?.line || 1),
@@ -92,4 +105,20 @@ export function findingsFromSnapshot(metrics: any, key: 'code_smells' | 'bugs' |
     suggestedFix: f?.suggestedFix || f?.suggested_fix || 'Apply the recommended refactor and validate with tests.',
     source: 'snapshot',
   }));
+}
+
+/**
+ * The finding tables do not store every detail (security issues have no file or
+ * line, bugs have no line). The scan snapshot does, so fill the gaps from it.
+ * The database ID stays, because pull request creation looks the finding up by it.
+ */
+export function addDetails(rows: NormalizedFinding[], stored: NormalizedFinding[]): NormalizedFinding[] {
+  const unused = [...stored];
+  return rows.map((row) => {
+    const index = unused.findIndex((item) =>
+      item.explanation === row.explanation && (row.fileName === 'unknown' || item.fileName === row.fileName));
+    if (index === -1) return row;
+    const [match] = unused.splice(index, 1);
+    return { ...row, fileName: match.fileName, line: match.line, suggestedFix: match.suggestedFix };
+  });
 }

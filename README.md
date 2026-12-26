@@ -22,38 +22,24 @@ npm install
 ```
 
 ### 2. Environment Variables (.env.local)
-```env
-# Database
-NEXT_PUBLIC_SUPABASE_URL=YOUR_SUPABASE_URL
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_KEY
-SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_KEY
+Copy `.env.example` to `.env.local` and fill in the values. Every variable is explained there.
+PayPal needs a webhook: see [PAYPAL_SETUP_GUIDE.md](PAYPAL_SETUP_GUIDE.md).
 
-# AI Keys
-GROQ_API_KEY=YOUR_GROQ_KEY
-OPENAI_KEYS=KEY1,KEY2
-GEMINI_API_KEY=YOUR_GEMINI_KEY
-ENABLE_GEMINI=true
+Optional site settings: `NEXT_PUBLIC_GTM_ID`, `NEXT_PUBLIC_GOOGLE_VERIFICATION`, `NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT`.
 
-# Auth
-SESSION_BOOTSTRAP_TOKEN=RANDOM_SECURE_STRING
-
-# Payments
-PAYPAL_ENV=live
-PAYPAL_CLIENT_ID=YOUR_CLIENT_ID
-PAYPAL_CLIENT_SECRET=YOUR_SECRET
-
-# Analytics / SEO
-NEXT_PUBLIC_GTM_ID=GTM-XXXXXXX
-NEXT_PUBLIC_GOOGLE_VERIFICATION=YOUR_GOOGLE_SITE_VERIFICATION
-
-# AdSense
-NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT=ca-pub-XXXXXXXXXXXXXXX
-```
+Apply the SQL files as described in [DATABASE_MIGRATION_GUIDE.md](DATABASE_MIGRATION_GUIDE.md).
 
 ### 3. Run Locally
 ```bash
 npm run dev
 ```
+
+### 4. Tests
+```bash
+npm test          # unit, payment and database tests
+npm run test:e2e  # browser tests, uses your installed Chrome
+```
+Both use a local test database and a fake PayPal. They need no keys and never charge anyone.
 
 ## Security & Secrets
 - This repository contains committed environment variables and API keys. Treat this as a secret leak: rotate all exposed keys and remove them from the repo history (use git-filter-repo or BFG).

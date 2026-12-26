@@ -35,7 +35,7 @@ export default function UpgradeModal({
                         Upgrade Required
                     </h2>
                     <p className="text-gray-300 mb-6">
-                        You've reached the limit for <span className="text-purple-400 font-semibold">{feature}</span> on the{" "}
+                        You&apos;ve reached the limit for <span className="text-purple-400 font-semibold">{feature}</span> on the{" "}
                         <span className="font-semibold">{currentPlan}</span> plan.
                     </p>
 

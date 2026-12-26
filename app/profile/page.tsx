@@ -1,38 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import Layout from "@/app/components/Layout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/app/components/Card";
 import { Crown, ShieldCheck, Zap, LogOut, RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-
-type LimitUsage = {
-    used: number;
-    limit: number;
-};
-
-type ProfileData = {
-    user: {
-        username: string;
-        email: string;
-        avatar: string;
-    };
-    plan: string;
-    limits: {
-        repo_scan: LimitUsage;
-        profile_scan: LimitUsage;
-        readme_generation: LimitUsage;
-        eslint_analysis: LimitUsage;
-        code_smell_scan: LimitUsage;
-        bug_detection_usage: LimitUsage;
-        security_scan_usage: LimitUsage;
-        bug_detection: boolean;
-        security_scan: boolean;
-        pr_publish: boolean;
-    };
-    resetInHours: number;
-};
+import { refreshProfile, useProfile, type LimitUsage } from "@/app/lib/use-profile";
 
 function planLabel(plan: string) {
     if (plan === "pro_plus") return "PRO+";
@@ -57,37 +31,15 @@ function formatLimit(limit: number) {
 
 export default function ProfilePage() {
     const router = useRouter();
-    const [loading, setLoading] = useState(true);
-    const [data, setData] = useState<ProfileData | null>(null);
+    const { status, data } = useProfile();
+    const loading = status === "loading" || status === "guest";
 
     useEffect(() => {
-        let mounted = true;
-        fetch("/api/profile", { cache: "no-store" })
-            .then(async (res) => {
-                if (!res.ok) {
-                    if (res.status === 401) {
-                        router.push("/");
-                        return null;
-                    }
-                }
-                return res.json();
-            })
-            .then((payload) => {
-                if (!mounted || !payload) return;
-                setData(payload);
-            })
-            .finally(() => {
-                if (mounted) setLoading(false);
-            });
-
-        return () => {
-            mounted = false;
-        };
-    }, [router]);
+        if (status === "guest") router.push("/");
+    }, [status, router]);
 
     const handleLogout = async () => {
         await fetch("/api/auth/session", { method: "DELETE" });
-        router.push("/");
         window.location.href = "/";
     };
 
@@ -121,17 +73,25 @@ export default function ProfilePage() {
                     </Card>
                 ) : !data ? (
                     <Card>
-                        <CardContent className="py-12 text-center text-gray-500">Unable to load profile.</CardContent>
+                        <CardContent className="py-12 text-center text-gray-500">
+                            <p>Unable to load profile.</p>
+                            <button onClick={() => void refreshProfile()} className="mt-3 text-sm font-bold text-emerald-600">Try again</button>
+                        </CardContent>
                     </Card>
                 ) : (
                     <>
                         <Card className="overflow-hidden border-none shadow-md dark:bg-gray-800/50 backdrop-blur-sm">
                             <div className="h-1.5 w-full bg-linear-to-r from-emerald-500 via-blue-500 to-purple-500" />
-                            <CardContent className="pt-6 flex items-center gap-4">
+                            <CardContent className="pt-6 flex flex-wrap items-center gap-4">
                                 <img src={data.user.avatar} alt="avatar" className="w-16 h-16 rounded-full ring-2 ring-emerald-500/30" />
-                                <div>
+                                <div className="min-w-0 break-words">
                                     <p className="text-xl font-black text-gray-900 dark:text-white">{data.user.username}</p>
                                     <p className="text-sm text-gray-500 dark:text-gray-400">{data.user.email}</p>
+                                    {data.planEndsAt && (
+                                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                                            Plan active until {new Date(data.planEndsAt).toLocaleDateString()}
+                                        </p>
+                                    )}
                                 </div>
                                 <div className="ml-auto flex items-center gap-2 px-3 py-1.5 rounded-full bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 text-xs font-black">
                                     <PlanIcon plan={data.plan} />

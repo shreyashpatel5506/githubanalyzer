@@ -1,109 +1,66 @@
+import { randomUUID } from 'crypto';
 import { NextResponse } from 'next/server';
-import { PLAN_LIMITS, PLAN_PRICES, syncPlansCatalog } from '@/app/lib/billing';
-import { createAdminClient } from '@/app/lib/supabase';
+import { appUrl } from '@/app/lib/app-url';
 import { getSessionUser } from '@/app/lib/auth-server';
-import { getPayPalAccessToken, getPayPalBaseUrl } from '@/app/lib/paypal';
-
-function appUrl(): string {
-  return process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-}
+import { resolveUserPlan } from '@/app/lib/entitlements';
+import { CURRENCY, insertPayment } from '@/app/lib/payments';
+import { createPayPalOrder } from '@/app/lib/paypal';
+import { PLAN_NAMES, PLAN_PRICES, isPaidPlan, planRank } from '@/app/lib/plans';
+import { ensureProfile } from '@/app/lib/profile-server';
+import { createAdminClient } from '@/app/lib/supabase';
 
 export async function POST(req: Request) {
-  try {
-    const user = await getSessionUser();
-    if (!user?.userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    try {
+        const user = await getSessionUser();
+        if (!user) return NextResponse.json({ error: 'Please sign in to choose a plan.' }, { status: 401 });
 
-    const body = await req.json().catch(() => ({})) as { planKey?: string };
-    const { planKey } = body;
+        const { planKey } = await req.json().catch(() => ({})) as { planKey?: unknown };
+        if (!isPaidPlan(planKey)) {
+            return NextResponse.json({ error: 'Invalid plan selected' }, { status: 400 });
+        }
 
-    if (!planKey || !(planKey in PLAN_LIMITS)) {
-      return NextResponse.json({ error: 'Invalid plan selected' }, { status: 400 });
-    }
+        const supabase = createAdminClient();
+        await ensureProfile(user, supabase);
 
-    if (planKey === 'free') {
-      return NextResponse.json({ error: 'Free plan does not require PayPal payment.' }, { status: 400 });
-    }
+        const currentPlan = await resolveUserPlan(user.userId, supabase);
+        if (planRank(currentPlan) >= planRank(planKey)) {
+            return NextResponse.json(
+                { error: `Your ${PLAN_NAMES[currentPlan]} plan is already active.`, currentPlan }, { status: 409 }
+            );
+        }
 
-    await syncPlansCatalog();
-
-    const supabase = createAdminClient();
-    const userEmail = user.email || `${user.userId}@placeholder.local`;
-    await supabase
-      .from('profiles')
-      .upsert(
-        {
-          id: user.userId,
-          email: userEmail,
-          full_name: user.fullName || 'User',
-          avatar_url: user.avatarUrl,
-          last_login_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'id' }
-      );
-
-    const amount = PLAN_PRICES[planKey as keyof typeof PLAN_PRICES].toFixed(2);
-    const accessToken = await getPayPalAccessToken();
-    const baseUrl = getPayPalBaseUrl();
-
-    const createOrderResponse = await fetch(`${baseUrl}/v2/checkout/orders`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        'PayPal-Request-Id': `clarity-${user.userId}-${Date.now()}`,
-      },
-      body: JSON.stringify({
-        intent: 'CAPTURE',
-        purchase_units: [
-          {
-            reference_id: `plan_${planKey}`,
-            custom_id: `${user.userId}:${planKey}`,
-            amount: {
-              currency_code: 'USD',
-              value: amount,
+        const amount = PLAN_PRICES[planKey].toFixed(2);
+        const order = await createPayPalOrder({
+            intent: 'CAPTURE',
+            purchase_units: [{
+                reference_id: `plan_${planKey}`,
+                custom_id: `${user.userId}:${planKey}`,
+                description: `ClarityCode ${PLAN_NAMES[planKey]} plan`,
+                amount: { currency_code: CURRENCY, value: amount },
+            }],
+            application_context: {
+                brand_name: 'ClarityCode',
+                landing_page: 'BILLING',
+                shipping_preference: 'NO_SHIPPING',
+                user_action: 'PAY_NOW',
+                return_url: `${appUrl(req)}/api/payments/paypal/capture`,
+                cancel_url: `${appUrl(req)}/pricing?payment=cancelled`,
             },
-            description: `ClarityCode ${planKey} monthly subscription`,
-          },
-        ],
-        application_context: {
-          landing_page: 'BILLING',
-          return_url: `${appUrl()}/api/payments/paypal/capture`,
-          cancel_url: `${appUrl()}/pricing?payment=cancelled`,
-          user_action: 'PAY_NOW',
-        },
-      }),
-      cache: 'no-store',
-    });
+        }, randomUUID());
 
-    const orderData = await createOrderResponse.json() as {
-      id?: string;
-      status?: string;
-      links?: Array<{ rel?: string; href?: string }>;
-      message?: string;
-    };
+        const approveUrl = order.links?.find(({ rel }) => rel === 'approve' || rel === 'payer-action')?.href;
+        if (!order.id) throw new Error('PayPal returned no order ID');
 
-    if (!createOrderResponse.ok || !orderData.id) {
-      return NextResponse.json({
-        error: orderData.message || 'Failed to create PayPal order',
-      }, { status: 500 });
+        // Saved before the buyer can pay. If this fails, no payment can start.
+        await insertPayment(supabase, {
+            orderId: order.id, userId: user.userId, planKey, amount, source: 'checkout',
+        });
+
+        return NextResponse.json({ orderId: order.id, approveUrl, planKey });
+    } catch (error) {
+        console.error('[PAYPAL CREATE ORDER]', error instanceof Error ? error.message : 'Unknown error');
+        return NextResponse.json(
+            { error: 'We could not start the payment. You have not been charged. Please try again.' }, { status: 503 }
+        );
     }
-
-    const approveLink = orderData.links?.find((link) => link.rel === 'approve')?.href;
-    if (!approveLink) {
-      return NextResponse.json({ error: 'PayPal approval URL missing' }, { status: 500 });
-    }
-
-    return NextResponse.json({
-      orderId: orderData.id,
-      status: orderData.status,
-      approveUrl: approveLink,
-      planKey,
-    });
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Failed to create PayPal order';
-    return NextResponse.json({ error: message }, { status: 500 });
-  }
 }

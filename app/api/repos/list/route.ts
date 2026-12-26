@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { Repository } from '@/types/repo'
 import { getSessionUser } from '@/app/lib/auth-server'
+import { errorMessage } from '@/app/lib/errors'
+
+type RepoRow = {
+    id: string; name: string; full_name: string; owner_username: string
+    language: string | null; stars: number | null; is_private: boolean
+}
+type RepoSummary = RepoRow & { last_scanned: string; scan_count: number }
 
 export async function GET() {
     try {
@@ -25,10 +31,10 @@ export async function GET() {
         }
 
         // Group by repo and count
-        const repoMap = new Map<string, any>()
+        const repoMap = new Map<string, RepoSummary>()
 
         for (const scan of scans) {
-            const repo = scan.repositories as any
+            const repo = scan.repositories as unknown as RepoRow | null
             // Handle both single object and array responses
             if (!repo || Array.isArray(repo)) continue
 
@@ -54,8 +60,8 @@ export async function GET() {
 
         return NextResponse.json({ repos })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Repos list error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: errorMessage(error) }, { status: 500 })
     }
 }

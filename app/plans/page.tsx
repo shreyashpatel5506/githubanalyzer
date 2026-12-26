@@ -1,67 +1,24 @@
 import React from 'react';
-import { createAdminClient } from '@/app/lib/supabase';
-import { syncPlansCatalog, PLAN_LIMITS } from '@/app/lib/billing';
-import { Check, X, Infinity, Shield, Zap, Database, Github } from 'lucide-react';
+import Link from 'next/link';
+import { PLAN_LIMITS, PLAN_NAMES, PLAN_PRICES, formatPrice, type PlanKey } from '@/app/lib/plans';
+import { Check, X, Infinity, Shield, Zap, Github } from 'lucide-react';
 
-type PlanLimits = {
-    repo_scan: number;
-    pr_publish: boolean;
-    bug_history: boolean;
-    repo_rescan: boolean;
-    pr_auto_diff: boolean;
-    profile_scan: number;
-    scan_history: boolean;
-    bug_detection: boolean;
-    pr_suggestion: number;
-    security_scan: boolean;
-    eslint_history: boolean;
-    github_connect: boolean;
-    readme_history: boolean;
-    usage_tracking: boolean;
-    database_access: boolean;
-    eslint_analysis: number;
-    usage_dashboard: boolean;
-    security_history: boolean;
-    readme_generation: number;
-    private_repo_access: boolean;
-    deep_code_smell_scan: number;
-    bug_confidence_scores: boolean;
-    security_severity_view: boolean;
-};
-
-type Plan = {
-    id: string;
-    key: string;
-    limits: PlanLimits;
-    price_monthly: string | number;
-    created_at: string;
-};
+type PlanLimits = (typeof PLAN_LIMITS)[PlanKey];
 
 const FEATURE_LABELS: Record<keyof PlanLimits, string> = {
     repo_scan: 'Repository Scans',
-    pr_publish: 'PR Publishing',
-    bug_history: 'Bug History',
-    repo_rescan: 'Repo Rescan',
-    pr_auto_diff: 'Automatic PR Diffs',
     profile_scan: 'Profile Scans',
-    scan_history: 'Scan History',
-    bug_detection: 'Bug Detection',
-    pr_suggestion: 'PR Suggestions',
-    security_scan: 'Security Scans',
-    eslint_history: 'ESLint History',
-    github_connect: 'GitHub Connection',
-    readme_history: 'README History',
-    usage_tracking: 'Usage Tracking',
-    database_access: 'Database Access',
-    eslint_analysis: 'ESLint Analysis',
-    usage_dashboard: 'Usage Dashboard',
-    security_history: 'Security History',
     readme_generation: 'README Generation',
-    private_repo_access: 'Private Repo Access',
+    eslint_analysis: 'ESLint Analysis',
     deep_code_smell_scan: 'Deep Code Smell Scans',
-    bug_confidence_scores: 'Bug Confidence Scores',
-    security_severity_view: 'Security Severity View',
+    bug_detection: 'Bug Detection',
+    security_scan: 'Security Scans',
+    scan_history: 'Scan History',
+    pr_publish: 'PR Publishing',
 };
+
+/** Same limits and prices the server enforces, so this page cannot drift from them. */
+const plans = (Object.keys(PLAN_LIMITS) as PlanKey[]).map((key) => ({ key, limits: PLAN_LIMITS[key] }));
 
 const formatValue = (value: number | boolean) => {
     if (typeof value === 'boolean') {
@@ -73,32 +30,7 @@ const formatValue = (value: number | boolean) => {
     return <span className="font-medium text-zinc-900 dark:text-zinc-100">{value}</span>;
 };
 
-export default async function PlansPage() {
-    const supabase = createAdminClient();
-
-    await syncPlansCatalog();
-
-    const { data: plansData, error } = await supabase
-        .from('plans')
-        .select('*')
-        .in('key', Object.keys(PLAN_LIMITS));
-
-    if (error) {
-        return <div className="p-8 text-red-500">Error loading plans: {error.message}</div>;
-    }
-
-    if (!plansData || plansData.length === 0) {
-        return (
-            <div className="p-8 text-zinc-500">
-                No plans found. Please check your database RLS policies.
-            </div>
-        );
-    }
-
-    // Sort plans by price: Free (0) -> Pro (999) -> Pro Plus (1999)
-    // and cast to Plan type
-    const plans = (plansData as unknown as Plan[]).sort((a, b) => Number(a.price_monthly) - Number(b.price_monthly));
-
+export default function PlansPage() {
     return (
         <div className="min-h-screen bg-zinc-50 py-16 px-4 dark:bg-black sm:px-6 lg:px-8">
             <div className="mx-auto max-w-7xl">
@@ -117,7 +49,7 @@ export default async function PlansPage() {
                         const isProPlus = plan.key === 'pro_plus';
                         return (
                             <div
-                                key={plan.id}
+                                key={plan.key}
                                 className={`relative flex flex-col rounded-2xl border bg-white p-8 shadow-sm dark:bg-zinc-900 ${isProPlus
                                         ? 'border-indigo-600 ring-2 ring-indigo-600 md:scale-110 z-10 shadow-2xl'
                                         : 'border-zinc-200 dark:border-zinc-800'
@@ -129,13 +61,13 @@ export default async function PlansPage() {
                                     </div>
                                 )}
                                 <h3 className="text-xl font-semibold capitalize text-zinc-900 dark:text-zinc-100">
-                                    {plan.key.replace('_', ' ')}
+                                    {PLAN_NAMES[plan.key]}
                                 </h3>
                                 <div className="my-4 flex items-baseline">
                                     <span className="text-4xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
-                                        ${Number(plan.price_monthly).toFixed(0)}
+                                        {formatPrice(plan.key)}
                                     </span>
-                                    {Number(plan.price_monthly) > 0 && (
+                                    {PLAN_PRICES[plan.key] > 0 && (
                                         <span className="ml-1 text-lg font-normal text-zinc-500">/month</span>
                                     )}
                                 </div>
@@ -160,14 +92,15 @@ export default async function PlansPage() {
                                         </span>
                                     </li>
                                 </ul>
-                                <button
+                                <Link
+                                    href="/pricing"
                                     className={`w-full rounded-lg px-4 py-2.5 text-center text-sm font-semibold shadow-sm transition-colors ${isProPlus
                                             ? 'bg-indigo-600 text-white hover:bg-indigo-500'
                                             : 'bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200'
                                         }`}
                                 >
                                     Get Started
-                                </button>
+                                </Link>
                             </div>
                         );
                     })}
@@ -184,8 +117,8 @@ export default async function PlansPage() {
                                 <tr>
                                     <th className="p-4 font-medium text-zinc-900 dark:text-zinc-100 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50">Feature</th>
                                     {plans.map((plan) => (
-                                        <th key={plan.id} className="p-4 font-medium text-center text-zinc-900 dark:text-zinc-100 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50 capitalize">
-                                            {plan.key.replace('_', ' ')}
+                                        <th key={plan.key} className="p-4 font-medium text-center text-zinc-900 dark:text-zinc-100 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800/50 capitalize">
+                                            {PLAN_NAMES[plan.key]}
                                         </th>
                                     ))}
                                 </tr>
@@ -197,7 +130,7 @@ export default async function PlansPage() {
                                             {FEATURE_LABELS[featureKey]}
                                         </td>
                                         {plans.map((plan) => (
-                                            <td key={`${plan.id}-${featureKey}`} className="p-4 text-center">
+                                            <td key={`${plan.key}-${featureKey}`} className="p-4 text-center">
                                                 {formatValue(plan.limits[featureKey])}
                                             </td>
                                         ))}

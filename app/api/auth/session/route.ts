@@ -1,5 +1,8 @@
+import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { LEGACY_COOKIES, SESSION_COOKIE, safeEqual, sessionCookieOptions, signSession } from '@/app/lib/session-token';
+import { createClient } from '@/lib/supabase/server';
 
 type BootstrapBody = {
   userId?: string;
@@ -7,8 +10,6 @@ type BootstrapBody = {
   fullName?: string;
   avatarUrl?: string;
 };
-
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
 
 export async function GET() {
   const user = await getSessionUser();
@@ -39,7 +40,7 @@ export async function POST(req: Request) {
     }
 
     const providedToken = req.headers.get('x-session-bootstrap-token');
-    if (!providedToken || providedToken !== expectedToken) {
+    if (!providedToken || !safeEqual(providedToken, expectedToken)) {
       return NextResponse.json({ error: 'Invalid bootstrap token' }, { status: 401 });
     }
 
@@ -48,41 +49,7 @@ export async function POST(req: Request) {
       message: 'Session established',
     });
 
-    res.cookies.set('cc_user_id', userId, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: COOKIE_MAX_AGE,
-    });
-
-    res.cookies.set('cc_user_email', email, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: COOKIE_MAX_AGE,
-    });
-
-    if (fullName) {
-      res.cookies.set('cc_user_name', fullName, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        path: '/',
-        maxAge: COOKIE_MAX_AGE,
-      });
-    }
-
-    if (avatarUrl) {
-      res.cookies.set('cc_user_avatar', avatarUrl, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: process.env.NODE_ENV === 'production',
-        path: '/',
-        maxAge: COOKIE_MAX_AGE,
-      });
-    }
+    res.cookies.set(SESSION_COOKIE, signSession({ userId, email, fullName, avatarUrl }), sessionCookieOptions());
 
     return res;
   } catch (error: unknown) {
@@ -92,17 +59,18 @@ export async function POST(req: Request) {
 }
 
 export async function DELETE() {
-  const res = NextResponse.json({ success: true, message: 'Session cleared' });
-
-  for (const key of ['cc_user_id', 'cc_user_email', 'cc_user_name', 'cc_user_avatar']) {
-    res.cookies.set(key, '', {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      path: '/',
-      maxAge: 0,
-    });
+  try {
+    const supabase = await createClient();
+    await supabase.auth.signOut({ scope: 'local' });
+  } catch (error) {
+    // Clearing the cookies below still signs the browser out.
+    console.error('[SIGN OUT]', error instanceof Error ? error.message : 'Unknown error');
   }
 
+  const res = NextResponse.json({ success: true, message: 'Session cleared' });
+  const supabaseCookies = (await cookies()).getAll().map(({ name }) => name).filter((name) => /^sb-.+-auth-token/.test(name));
+  for (const name of [SESSION_COOKIE, ...LEGACY_COOKIES, ...supabaseCookies]) {
+    res.cookies.set(name, '', sessionCookieOptions(0));
+  }
   return res;
 }

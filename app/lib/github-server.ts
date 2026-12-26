@@ -27,7 +27,7 @@ export async function getGitHubTokenForCurrentUser() {
     try {
       const supabase = await createClient();
       const { data: sessionData } = await supabase.auth.getSession();
-      token = (sessionData.session as any)?.provider_token || null;
+      token = sessionData.session?.provider_token || null;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown error';
       console.warn(`[GitHub] Failed to get session token: ${message}`);
@@ -63,7 +63,8 @@ export async function getOctokitForCurrentUser() {
   if (!tokenResult.token) {
     return {
       ok: false as const,
-      status: 403,
+      // Not 403: the pages read 403 as "upgrade your plan".
+      status: 401,
       error: tokenResult.error || 'GitHub token unavailable',
       userId: tokenResult.userId,
       octokit: null,

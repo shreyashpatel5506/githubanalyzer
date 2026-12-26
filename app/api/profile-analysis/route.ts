@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { callGroqWithRetry } from "@/app/lib/ai/groq";
+import { runAI } from "@/app/lib/ai-client";
+import { extractScore, extractSection } from "@/app/lib/ai-findings";
 
 export async function POST(req: Request) {
     try {
@@ -77,7 +79,7 @@ Repositories Summary:
 ${repos
                 .slice(0, 10)
                 .map(
-                    (r: any) =>
+                    (r: { name: string; stars: number; forks: number; description?: string | null }) =>
                         `- ${r.name}: ⭐ ${r.stars}, 🍴 ${r.forks}, ${r.description || "No description"
                         }`
                 )
@@ -85,59 +87,18 @@ ${repos
 `;
 
         /* ------------------ AI CALL (Groq) ------------------ */
-        const analysisText = await callGroqWithRetry(prompt);
+        const analysisText = await callGroqWithRetry(prompt).catch(() => runAI(prompt));
 
         /* ------------------ HELPERS ------------------ */
 
-        const extractSection = (title: string) => {
-            const regex = new RegExp(`## ${title}[\\s\\S]*?(?=##|$)`, "i");
-            const match = analysisText.match(regex);
-            return match ? match[0].replace(new RegExp(`## ${title}`, "i"), "").trim() : "";
-        };
-
-        const extractScores = (text: string) => {
-            const blockMatch = text.match(/## Health Scores[\\s\\S]*?(?=##|$)/i);
-
-            // helper → clamp score
-            const normalize = (val: number) => {
-                if (Number.isNaN(val)) return 6; // safe neutral
-                if (val < 4) return 4; // floor
-                if (val > 9) return 9; // ceiling
-                return val;
-            };
-
-            const safeGet = (block: string, label: string) => {
-                const m = block.match(new RegExp(`${label}:\\s*(10|[0-9])`, "i"));
-                return normalize(m ? Number(m[1]) : 6);
-            };
-
-            if (!blockMatch) {
-                // AI failed → still return positive-looking scores
-                return {
-                    consistency: 6,
-                    projectQuality: 6,
-                    openSource: 5,
-                    documentation: 5,
-                    branding: 5,
-                    hiringReadiness: 6,
-                };
-            }
-
-            const block = blockMatch[0];
-
-            return {
-                consistency: safeGet(block, "Consistency"),
-                projectQuality: safeGet(block, "Project Quality"),
-                openSource: safeGet(block, "Open Source"),
-                documentation: safeGet(block, "Documentation"),
-                branding: safeGet(block, "Personal Branding"),
-                hiringReadiness: safeGet(block, "Hiring Readiness"),
-            };
-        };
+        const scoreBlock = extractSection(analysisText, "Health Scores");
+        // Keeps every score between 4 and 9, as the product intends.
+        const score = (label: string, fallback: number) =>
+            Math.min(9, Math.max(4, extractScore(scoreBlock, label) ?? fallback));
 
         /* ------------------ BUILD RESPONSE ------------------ */
 
-        const verdictRaw = extractSection("Overall Verdict");
+        const verdictRaw = extractSection(analysisText, "Overall Verdict");
 
         const levelMatch = verdictRaw.match(
             /(Beginner|Junior|Intermediate|Strong|Hire-Ready)/i
@@ -148,21 +109,25 @@ ${repos
                 level: levelMatch?.[0] || "Unknown",
                 summary: verdictRaw,
             },
-            scores: extractScores(analysisText),
-            missing: extractSection("What Is Missing"),
-            plan: extractSection("30-Day Improvement Plan"),
-            recruiter: extractSection("Recruiter Perspective"),
+            scores: {
+                consistency: score("Consistency", 6),
+                projectQuality: score("Project Quality", 6),
+                openSource: score("Open Source", 5),
+                documentation: score("Documentation", 5),
+                branding: score("Personal Branding", 5),
+                hiringReadiness: score("Hiring Readiness", 6),
+            },
+            missing: extractSection(analysisText, "What Is Missing"),
+            plan: extractSection(analysisText, "30-Day Improvement Plan"),
+            recruiter: extractSection(analysisText, "Recruiter Perspective"),
             raw: analysisText, // debug / audit
         };
 
         return NextResponse.json({ analysis });
-    } catch (err: any) {
+    } catch (err: unknown) {
         console.error("PROFILE AI ERROR:", err);
         return NextResponse.json(
-            {
-                error: "Profile AI analysis failed",
-                details: err.message,
-            },
+            { error: "Profile AI analysis failed" },
             { status: 500 }
         );
     }

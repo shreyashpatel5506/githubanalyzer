@@ -1,8 +1,11 @@
 import Groq from "groq-sdk";
+import { GROQ_MODEL } from "./models";
+import { errorMessage, httpStatus } from "../errors";
 
 const keys = [
     process.env.GROQ_API_KEY_1,
     process.env.GROQ_API_KEY_2,
+    process.env.GROQ_API_KEY,
 ].filter(Boolean) as string[];
 
 if (keys.length === 0) {
@@ -24,7 +27,7 @@ export const rotateKey = () => {
     console.log(`🔄 Rotating Groq API Key to index ${currentKeyIndex}`);
 };
 
-export async function callGroqWithRetry(prompt: string, model = "llama-3.3-70b-versatile") {
+export async function callGroqWithRetry(prompt: string, model = GROQ_MODEL) {
     let attempts = 0;
     const maxAttempts = keys.length * 2; // Try each key twice max
 
@@ -36,11 +39,11 @@ export async function callGroqWithRetry(prompt: string, model = "llama-3.3-70b-v
                 model: model,
             });
             return completion.choices[0]?.message?.content || "";
-        } catch (error: any) {
-            console.error(`❌ Groq Error (Key Index ${currentKeyIndex}):`, error.message);
+        } catch (error: unknown) {
+            console.error(`❌ Groq Error (Key Index ${currentKeyIndex}):`, errorMessage(error));
 
             // If rate limited or auth error, rotate key
-            if (error.status === 429 || error.status === 401) {
+            if (httpStatus(error) === 429 || httpStatus(error) === 401) {
                 rotateKey();
                 attempts++;
                 continue;

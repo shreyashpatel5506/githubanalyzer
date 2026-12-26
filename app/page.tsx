@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Layout from "./components/Layout";
 import SearchBar from "./components/SearchBar";
 import ProfileCard from "./components/ProfileCard";
@@ -11,13 +11,25 @@ import { Card, CardContent } from "./components/Card";
 import { useRouter } from "next/navigation";
 import { Sparkles, Share2, RotateCcw } from "lucide-react";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
+import { errorMessage } from "@/app/lib/errors";
+
+type Analysis = React.ComponentProps<typeof ProfileAIAnalysis>["analysis"];
+type GitHubData = {
+  profile: React.ComponentProps<typeof ProfileCard>["profile"];
+  repos: unknown[];
+  pullRequests: { open: number; merged: number };
+  recentActivity: { commits: number; activeRepositories: number };
+  analysis?: Analysis;
+  fetchedWithAuth?: boolean;
+};
 
 export default function HomePage() {
   const router = useRouter();
-  const { isSignedIn } = useSessionAuth();
+  const { isSignedIn, isLoaded } = useSessionAuth();
+  const started = useRef(false);
 
-  const [data, setData] = useState<any>(null);
-  const [analysis, setAnalysis] = useState<any>(null);
+  const [data, setData] = useState<GitHubData | null>(null);
+  const [analysis, setAnalysis] = useState<Analysis | { error: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,16 +44,12 @@ export default function HomePage() {
     setAnalysis(null);
 
     try {
-      // NOTE: Using the existing /api/github route (assuming it exists or will be ported)
-      // If not, this needs to be implemented. The prompt asked to map logic. 
-      // I haven't implemented /api/github in claritycode yet!
-      // I should do that next if it's missing.
       const res = await fetch("/api/github", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           username,
-          accessToken: includePrivate ? "session" : null, // This logic depends on /api/github implementation
+          accessToken: includePrivate ? "session" : null,
         }),
       });
 
@@ -58,8 +66,8 @@ export default function HomePage() {
       window.dispatchEvent(new Event("github-profile-updated"));
 
       fetchProfileAnalysis(payload);
-    } catch (err: any) {
-      setError(err.message || "User not found or GitHub API error");
+    } catch (err: unknown) {
+      setError(errorMessage(err, "User not found or GitHub API error"));
       setData(null);
     } finally {
       setLoading(false);
@@ -69,7 +77,7 @@ export default function HomePage() {
   /* ===============================
      🤖 AI ANALYSIS
   =============================== */
-  const fetchProfileAnalysis = async (githubData: any) => {
+  const fetchProfileAnalysis = async (githubData: GitHubData) => {
     setAiLoading(true);
     try {
       const res = await fetch("/api/profile-analysis", {
@@ -84,6 +92,7 @@ export default function HomePage() {
       });
 
       const result = await res.json();
+      if (!res.ok || !result.analysis) throw new Error(result.error || "AI analysis failed");
       const updated = { ...githubData, analysis: result.analysis };
 
       setAnalysis(result.analysis);
@@ -97,51 +106,42 @@ export default function HomePage() {
   };
 
   /* ===============================
-     📦 LOAD FROM CACHE
+     📦 FIRST LOAD: CACHE OR URL PARAM
   =============================== */
   useEffect(() => {
-    const cached = localStorage.getItem("githubData");
-    if (!cached) return;
+    // Wait for the sign-in state, so a profile is loaded and analyzed only once.
+    if (!isLoaded || started.current) return;
+    started.current = true;
 
-    const parsed = JSON.parse(cached);
-    setData(parsed);
-    if (parsed.analysis) setAnalysis(parsed.analysis);
-
-    router.push(`?user=${parsed.profile.username}`, { scroll: false });
-  }, []);
-
-  /* ===============================
-     🔗 URL PARAM
-  =============================== */
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const userParam = params.get("user");
-    if (userParam) {
-      fetchGithubData(userParam, isSignedIn);
+    let cached = null;
+    try {
+      cached = JSON.parse(localStorage.getItem("githubData") || "null");
+    } catch {
+      localStorage.removeItem("githubData");
     }
-  }, []);
+    if (!cached?.profile?.username || !cached.pullRequests || !cached.recentActivity) cached = null;
 
-  /* ===============================
-     🔥 AUTO UPGRADE AFTER LOGIN
-  =============================== */
-  useEffect(() => {
-    if (!data) return;
-    if (!isSignedIn) return;
-    if (data.fetchedWithAuth) return;
+    const requested = new URLSearchParams(window.location.search).get("user") || cached?.profile.username;
+    if (!requested) return;
 
-    fetchGithubData(data.profile.username, true);
-  }, [isSignedIn]);
+    const isCached = cached?.profile.username.toLowerCase() === requested.toLowerCase();
+    if (isCached && cached.analysis && (cached.fetchedWithAuth || !isSignedIn)) {
+      setData(cached);
+      setAnalysis(cached.analysis);
+      router.push(`?user=${encodeURIComponent(cached.profile.username)}`, { scroll: false });
+    } else {
+      fetchGithubData(requested, isSignedIn);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the sign-in state is known
+  }, [isLoaded, isSignedIn]);
 
   /* ===============================
      🔎 SEARCH
   =============================== */
-  const handleSearch = useCallback(
-    (username: string) => {
-      router.push(`?user=${username}`, { scroll: false });
-      fetchGithubData(username, isSignedIn);
-    },
-    [isSignedIn]
-  );
+  const handleSearch = (username: string) => {
+    router.push(`?user=${encodeURIComponent(username)}`, { scroll: false });
+    fetchGithubData(username, isSignedIn);
+  };
 
   const handleReset = () => {
     localStorage.removeItem("githubData");
@@ -252,7 +252,19 @@ export default function HomePage() {
               </CardContent>
             </Card>
           ) : (
-            analysis && (
+            analysis && "error" in analysis ? (
+              <Card>
+                <CardContent className="text-center py-12">
+                  <p className="text-gray-500 dark:text-gray-400 mb-4">The AI analysis could not be completed.</p>
+                  <button
+                    onClick={() => fetchProfileAnalysis(data)}
+                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors"
+                  >
+                    Try again
+                  </button>
+                </CardContent>
+              </Card>
+            ) : analysis && (
               <ProfileAIAnalysis
                 analysis={analysis}
               />

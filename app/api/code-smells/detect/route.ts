@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { checkAndIncrementLimit, hasFeatureAccess } from '@/app/lib/billing'
+import { errorStatus, runWithLimit, hasFeatureAccess } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
+import { parseAiList } from '@/app/lib/ai-findings'
 import { runAI } from '@/app/lib/ai-client'
 import { getSessionUser } from '@/app/lib/auth-server'
 
@@ -23,9 +24,6 @@ export async function POST(req: Request) {
         if (!hasFeatureAccess(plan, 'deep_code_smell_scan')) {
             return NextResponse.json({ error: 'Upgrade to PRO to access Code Smell Detection' }, { status: 403 })
         }
-
-        // Check limit
-        await checkAndIncrementLimit(userId, plan, 'deep_code_smell_scan', 'code_smell_scans')
 
         // Get scan
         const { data: scan } = await supabase
@@ -66,35 +64,26 @@ Return JSON array of code smells:
   }
 ]`
 
-        const analysis = await runAI(prompt)
+        const smells = await runWithLimit(userId, plan, 'deep_code_smell_scan', async () => parseAiList(await runAI(prompt)), supabase)
 
-        let smells: any[] = [];
-        try {
-            smells = analysis ? JSON.parse(analysis) : []
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'JSON parse error';
-            console.warn(`[Code Smell Detection] Failed to parse AI response: ${message}`);
-            smells = []
-        }
-
-        // Store each smell
-        for (const smell of smells) {
-            await supabase.from('code_smells').insert({
+        if (smells.length > 0) {
+            const { error } = await supabase.from('code_smells').insert(smells.map((smell) => ({
                 repo_scan_id: scanId,
-                file_path: smell.file_path,
+                file_path: smell.file_path || 'unknown',
                 rule_id: smell.rule_id,
-                severity: smell.severity,
-                category: smell.category,
-                message: smell.message,
+                severity: smell.severity || 'low',
+                category: smell.category || 'maintainability',
+                message: smell.message || 'Code smell detected.',
                 line: smell.line,
                 column_number: smell.column || null
-            })
+            })))
+            if (error) throw new Error('The code smell report could not be saved.')
         }
 
         return NextResponse.json({ success: true, smellsFound: smells.length })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Code smell detection error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
     }
 }

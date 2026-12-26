@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { checkAndIncrementLimit, hasFeatureAccess } from '@/app/lib/billing'
+import { errorStatus, runWithLimit, hasFeatureAccess } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
+import { parseAiList } from '@/app/lib/ai-findings'
 import { runAI } from '@/app/lib/ai-client'
 import { getSessionUser } from '@/app/lib/auth-server'
 
@@ -22,8 +23,6 @@ export async function POST(req: Request) {
         if (!hasFeatureAccess(plan, 'security_scan')) {
             return NextResponse.json({ error: 'Upgrade to PRO for Security Scanning' }, { status: 403 })
         }
-
-        await checkAndIncrementLimit(userId, plan, 'security_scan', 'security_scans')
 
         const { data: scan } = await supabase
             .from('repo_scans')
@@ -59,31 +58,23 @@ Return JSON array:
   }
 ]`
 
-        const analysis = await runAI(prompt)
+        const issues = await runWithLimit(userId, plan, 'security_scan', async () => parseAiList(await runAI(prompt)), supabase)
 
-        let issues: any[] = [];
-        try {
-            issues = analysis ? JSON.parse(analysis) : []
-        } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : 'JSON parse error';
-            console.warn(`[Security Scan] Failed to parse AI response: ${message}`);
-            issues = []
-        }
-
-        for (const issue of issues) {
-            await supabase.from('security_issues').insert({
+        if (issues.length > 0) {
+            const { error } = await supabase.from('security_issues').insert(issues.map((issue) => ({
                 repo_scan_id: scanId,
-                severity: issue.severity,
-                issue_type: issue.issue_type,
-                description: issue.description,
+                severity: issue.severity || 'low',
+                issue_type: issue.issue_type || 'ai-detected',
+                description: issue.description || 'Security issue detected.',
                 remediation: issue.remediation
-            })
+            })))
+            if (error) throw new Error('The security report could not be saved.')
         }
 
         return NextResponse.json({ success: true, issuesFound: issues.length })
 
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('Security scan error:', error)
-        return NextResponse.json({ error: error.message }, { status: 500 })
+        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
     }
 }

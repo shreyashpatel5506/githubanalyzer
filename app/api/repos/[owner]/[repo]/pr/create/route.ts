@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
-import { checkAndIncrementLimit } from '@/app/lib/billing';
+import { checkAndIncrementLimit, errorStatus, hasFeatureAccess } from '@/app/lib/billing';
 import { resolveUserPlan } from '@/app/lib/entitlements';
 import { getSessionUser } from '@/app/lib/auth-server';
 import { getOctokitForCurrentUser } from '@/app/lib/github-server';
@@ -138,7 +138,8 @@ ${input.baseFileContent}
     try {
         const aiResponse = await runAI(prompt);
         if (aiResponse && aiResponse.trim().length > 0) {
-            return aiResponse.trim();
+            const code = aiResponse.trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```$/, '$1');
+            return input.baseFileContent.endsWith('\n') ? `${code.trimEnd()}\n` : code;
         }
     } catch (error) {
         console.warn('[PR CREATE] AI-assisted fix generation failed, using fallback content:', error);
@@ -149,7 +150,7 @@ ${input.baseFileContent}
 
 async function isFindingStillActive(input: {
     supabase: ReturnType<typeof createAdminClient>;
-    repoId: string;
+    repoIds: string[];
     userId: string;
     type: FixType;
     issueId?: string;
@@ -162,7 +163,7 @@ async function isFindingStillActive(input: {
     const { data: latestCompletedScan } = await input.supabase
         .from('repo_scans')
         .select('id')
-        .eq('repo_id', input.repoId)
+        .in('repo_id', input.repoIds)
         .eq('requested_by_user_id', input.userId)
         .eq('status', 'completed')
         .order('created_at', { ascending: false })
@@ -202,18 +203,18 @@ export async function POST(
 
         const plan = await resolveUserPlan(userId, supabase);
 
-        // Check PR creation limit
-        await checkAndIncrementLimit(userId, plan, 'pr_suggestion', 'pr_suggestions_count');
+        if (!hasFeatureAccess(plan, 'pr_publish')) {
+            return NextResponse.json({ error: 'Upgrade to PRO to create pull requests' }, { status: 403 });
+        }
 
         // Get repository
-        const { data: repository } = await supabase
+        const { data: repositories } = await supabase
             .from('repositories')
-            .select('*')
+            .select('id')
             .eq('owner_username', owner)
-            .eq('name', repo)
-            .single();
+            .eq('name', repo);
 
-        if (!repository) {
+        if (!repositories?.length) {
             return NextResponse.json({ error: 'Repository not found' }, { status: 404 });
         }
 
@@ -223,7 +224,7 @@ export async function POST(
 
         const isStillActive = await isFindingStillActive({
             supabase,
-            repoId: repository.id,
+            repoIds: repositories.map(({ id }) => id),
             userId,
             type: fixType,
             issueId,
@@ -237,6 +238,8 @@ export async function POST(
                 { status: 409 }
             );
         }
+
+        await checkAndIncrementLimit(userId, plan, 'pr_suggestion', supabase);
 
         // Generate PR suggestion data
         let summary = '';
@@ -273,7 +276,7 @@ export async function POST(
         const { data: pr } = await supabase
             .from('pull_request_suggestions')
             .insert({
-                repo_id: repository.id,
+                repo_id: repositories[0].id,
                 branch_name: branchName,
                 summary,
                 diff_patch: diffPatch,
@@ -312,6 +315,13 @@ export async function POST(
                 baseFileContent,
                 fallback: baseFileContent,
             });
+
+            // GitHub rejects a pull request without changes, and it would leave an empty branch behind.
+            if (aiFixContent === baseFileContent) {
+                return NextResponse.json({
+                    error: 'We could not generate a fix for this finding right now. Please try again later.',
+                }, { status: 502 });
+            }
 
             diffPatch = aiFixContent;
 
@@ -459,6 +469,6 @@ export async function POST(
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('PR creation error:', error);
-        return NextResponse.json({ error: message }, { status: 500 });
+        return NextResponse.json({ error: message }, { status: errorStatus(error) });
     }
 }

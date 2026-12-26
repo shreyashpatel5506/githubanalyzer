@@ -1,90 +1,66 @@
 import { NextResponse } from 'next/server';
-import { createAdminClient } from '@/app/lib/supabase';
+import { appUrl } from '@/app/lib/app-url';
 import { getSessionUser } from '@/app/lib/auth-server';
-import { setUserPlan } from '@/app/lib/entitlements';
-import { PLAN_LIMITS } from '@/app/lib/billing';
-import { getPayPalAccessToken, getPayPalBaseUrl } from '@/app/lib/paypal';
+import { resolveUserPlan } from '@/app/lib/entitlements';
+import { captureAndSettle, findPayment, isPayPalId, settleOrder, type Settlement } from '@/app/lib/payments';
+import { planRank } from '@/app/lib/plans';
+import { createAdminClient } from '@/app/lib/supabase';
 
-function appUrl(): string {
-  return process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-}
-
-function parsePlanFromCustomId(customId: string | undefined): { userId?: string; planKey?: string } {
-  if (!customId) return {};
-  const [userId, planKey] = customId.split(':');
-  return { userId, planKey };
-}
-
-
+/**
+ * PayPal's return URL. It changes nothing: the pricing page picks the order up
+ * and confirms it with a POST.
+ */
 export async function GET(req: Request) {
-  try {
-    const sessionUser = await getSessionUser();
-    if (!sessionUser?.userId) {
-      return NextResponse.redirect(`${appUrl()}/pricing?payment=unauthorized`);
+    const orderId = new URL(req.url).searchParams.get('token');
+    const query = isPayPalId(orderId) ? `payment=processing&order=${orderId}` : 'payment=missing_token';
+    return NextResponse.redirect(`${appUrl(req)}/pricing?${query}`);
+}
+
+/**
+ * Captures the signed-in user's approved order and activates the plan.
+ * Repeating the call is safe and is how the browser checks on a slow payment.
+ */
+export async function POST(req: Request) {
+    let paymentFound = false;
+    try {
+        const user = await getSessionUser();
+        if (!user) return NextResponse.json({ state: 'unauthenticated' }, { status: 401 });
+
+        const { orderId } = await req.json().catch(() => ({})) as { orderId?: unknown };
+        if (!isPayPalId(orderId)) return NextResponse.json({ state: 'invalid' }, { status: 400 });
+
+        // Reading our record first means a database outage stops us before charging.
+        const supabase = createAdminClient();
+        const payment = await findPayment(supabase, orderId);
+        if (!payment || payment.user_id !== user.userId) {
+            return NextResponse.json({ state: 'not_found' }, { status: 404 });
+        }
+        paymentFound = true;
+
+        if (payment.status === 'refunded' || payment.status === 'reversed') {
+            return NextResponse.json({ state: 'refunded' });
+        }
+        let result: Settlement;
+        if (payment.fulfilled_at) {
+            result = { state: 'active', plan: payment.plan_key, outcome: payment.outcome, alreadyDone: true };
+        } else if (planRank(await resolveUserPlan(user.userId, supabase)) >= planRank(payment.plan_key)) {
+            // Paid in another tab meanwhile. Settle this order if it was charged, but never charge it now.
+            result = await settleOrder(supabase, orderId, 'capture');
+            if (result.state === 'not_captured') return NextResponse.json({ state: 'already_active' });
+        } else {
+            result = await captureAndSettle(supabase, orderId);
+        }
+
+        if (result.state === 'review') {
+            console.error('[PAYPAL CAPTURE] Needs manual review', { orderId, reason: result.reason });
+        }
+        const status = result.state === 'pending' ? 202 : result.state === 'failed' ? 402 : 200;
+        return NextResponse.json(
+            result.state === 'active' ? { state: 'active', plan: result.plan } : { state: result.state }, { status }
+        );
+    } catch (error) {
+        console.error('[PAYPAL CAPTURE]', error instanceof Error ? error.message : 'Unknown error');
+        // The charge may have gone through, so never report this as a failed payment.
+        return NextResponse.json({ state: paymentFound ? 'activation_pending' : 'unavailable' }, { status: 503 });
     }
-
-    const { searchParams } = new URL(req.url);
-    const token = searchParams.get('token');
-
-    if (!token) {
-      return NextResponse.redirect(`${appUrl()}/pricing?payment=missing_token`);
-    }
-
-    const accessToken = await getPayPalAccessToken();
-    const baseUrl = getPayPalBaseUrl();
-
-    const captureRes = await fetch(`${baseUrl}/v2/checkout/orders/${token}/capture`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      cache: 'no-store',
-    });
-
-    const captureData = await captureRes.json() as {
-      status?: string;
-      purchase_units?: Array<{ custom_id?: string }>;
-      id?: string;
-      message?: string;
-    };
-
-    if (!captureRes.ok) {
-      return NextResponse.redirect(`${appUrl()}/pricing?payment=failed`);
-    }
-
-    const customId = captureData.purchase_units?.[0]?.custom_id;
-    const parsed = parsePlanFromCustomId(customId);
-
-    if (!parsed.planKey || !(parsed.planKey in PLAN_LIMITS) || parsed.planKey === 'free') {
-      return NextResponse.redirect(`${appUrl()}/pricing?payment=invalid_plan`);
-    }
-
-    if (parsed.userId && parsed.userId !== sessionUser.userId) {
-      return NextResponse.redirect(`${appUrl()}/pricing?payment=user_mismatch`);
-    }
-
-    const supabase = createAdminClient();
-    await setUserPlan(sessionUser.userId, parsed.planKey, 'active', supabase);
-
-    await supabase.from('plan_change_history').insert({
-      user_id: sessionUser.userId,
-      new_plan_key: parsed.planKey,
-      changed_by: 'paypal',
-      reason: `order:${captureData.id || token}`,
-    });
-
-    await supabase.from('webhook_events').insert({
-      provider: 'paypal',
-      event_id: captureData.id || token,
-      event_type: 'checkout.order.captured',
-      payload: captureData,
-      processed: true,
-      processed_at: new Date().toISOString(),
-    });
-
-    return NextResponse.redirect(`${appUrl()}/pricing?payment=success&plan=${encodeURIComponent(parsed.planKey)}`);
-  } catch {
-    return NextResponse.redirect(`${appUrl()}/pricing?payment=error`);
-  }
 }

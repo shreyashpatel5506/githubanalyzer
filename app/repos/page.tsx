@@ -22,6 +22,7 @@ import {
 import { Repository } from "@/types/repo";
 import { Card, CardContent } from "@/app/components/Card";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
+import { errorMessage } from "@/app/lib/errors";
 
 export default function ReposPage() {
     const { isSignedIn, isLoaded } = useSessionAuth();
@@ -46,8 +47,8 @@ export default function ReposPage() {
 
             setRepos(data.repos || []);
             return data.repos || [];
-        } catch (err: any) {
-            setLoadError(err.message || "Failed to load repositories");
+        } catch (err: unknown) {
+            setLoadError(errorMessage(err, "Failed to load repositories"));
             return [];
         } finally {
             setLoading(false);
@@ -86,8 +87,8 @@ export default function ReposPage() {
             } else {
                 alert(`Error: ${data.error || "Failed to start analysis"}`);
             }
-        } catch (err: any) {
-            alert(err.message || "An error occurred");
+        } catch (err: unknown) {
+            alert(errorMessage(err, "An error occurred"));
         } finally {
             setScanning(null);
         }
@@ -157,15 +158,15 @@ export default function ReposPage() {
                 <Card className="p-2 border-none bg-gray-100/50 dark:bg-gray-800/50 backdrop-blur-sm">
                     <div className="flex flex-col sm:flex-row gap-4 justify-between items-center p-2">
                         <div className="flex p-1 bg-white dark:bg-gray-900 rounded-xl border border-gray-200 dark:border-gray-700 w-full sm:w-auto shadow-sm">
-                            {[
+                            {([
                                 { id: "all", label: "All", count: repos.length },
                                 { id: "scanned", label: "Scanned", count: repos.filter(r => r.scanned).length },
                                 { id: "unscanned", label: "Unscanned", count: repos.filter(r => !r.scanned).length }
-                            ].map((tab) => (
+                            ] as const).map((tab) => (
                                 <button
                                     key={tab.id}
-                                    onClick={() => setFilter(tab.id as any)}
-                                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-2
+                                    onClick={() => setFilter(tab.id)}
+                                    className={`px-2 sm:px-4 py-2 rounded-lg text-sm font-medium transition-all flex items-center gap-1 sm:gap-2
                                         ${filter === tab.id
                                             ? "bg-emerald-600 text-white shadow-md shadow-emerald-500/20"
                                             : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"

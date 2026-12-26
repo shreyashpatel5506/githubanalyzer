@@ -30,28 +30,27 @@ export async function GET(
             }
         }
 
-        const { data: repository } = await supabase
+        const { data: repositories } = await supabase
             .from('repositories')
             .select('id')
             .eq('owner_username', owner)
-            .eq('name', repo)
-            .single();
+            .eq('name', repo);
 
-        if (!repository) {
+        if (!repositories?.length) {
             return NextResponse.json({ readme: null });
         }
 
         const { data: readme } = await supabase
             .from('readme_generations')
             .select('content')
-            .eq('repo_id', repository.id)
+            .in('repo_id', repositories.map(({ id }) => id))
             .eq('generated_by_user_id', userId)
             .order('created_at', { ascending: false })
             .limit(1)
-            .single();
+            .maybeSingle();
 
         return NextResponse.json({ readme: readme?.content || null });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('README fetch error:', error);
         return NextResponse.json({ readme: null });
     }

@@ -1,6 +1,8 @@
 import Groq from "groq-sdk";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import OpenAI from "openai";
+import { GEMINI_MODEL, GROQ_MODEL } from "./ai/models";
+import { errorMessage, httpStatus } from "./errors";
 
 // --- PROVIDERS ---
 
@@ -24,12 +26,12 @@ async function callGroq(prompt: string) {
         const groq = getGroqClient();
         const completion = await groq.chat.completions.create({
             messages: [{ role: "user", content: prompt }],
-            model: "llama-3.3-70b-versatile",
+            model: GROQ_MODEL,
         });
         const content = completion.choices[0]?.message?.content;
         if (!content) throw new Error("Empty Groq response");
         return content;
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error("Groq API Error:", error);
         throw new Error("Failed to fetch AI response from Groq");
     }
@@ -43,14 +45,8 @@ async function callGemini(prompt: string) {
 
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
     const model = genAI.getGenerativeModel({
-        model: "gemini-2.0-flash-lite-preview-02-05", // Updated to latest lite model or fallback to 1.5-flash
+        model: GEMINI_MODEL,
     });
-
-    // Fallback if model name is unsure, but sticking to ported logic:
-    // Original used "models/gemini-2.5-flash-lite" which might be a typo in original or a very new preview.
-    // I will use a standard stable model for now to be safe: "gemini-1.5-flash"
-    // OR keep the original string if user has access.
-    // Let's use "gemini-1.5-flash" as a safe default for now, can be updated.
 
     const result = await model.generateContent(prompt);
     const response = await result.response;
@@ -80,20 +76,21 @@ async function callOpenAI(prompt: string, apiKey: string) {
 // Gemini cooldown (in-memory, per instance)
 let geminiDisabledUntil = 0;
 
-function isQuotaError(err: any) {
-    const msg = err?.message?.toLowerCase() || "";
+function isQuotaError(err: unknown) {
+    const msg = errorMessage(err, "").toLowerCase();
+    const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
     return (
-        err?.status === 429 ||
-        err?.code === "rate_limit_exceeded" ||
+        httpStatus(err) === 429 ||
+        code === "rate_limit_exceeded" ||
         msg.includes("quota") ||
         msg.includes("rate")
     );
 }
 
 export async function runAI(prompt: string): Promise<string> {
-    let groqError = null;
-    let geminiError = null;
-    let openAIError = null;
+    let groqError: unknown = null;
+    let geminiError: unknown = null;
+    let openAIError: unknown = null;
 
     const now = Date.now();
 
@@ -101,9 +98,9 @@ export async function runAI(prompt: string): Promise<string> {
     if (process.env.GROQ_API_KEY) {
         try {
             return await callGroq(prompt);
-        } catch (err: any) {
+        } catch (err: unknown) {
             groqError = err;
-            console.warn("⚠️ Groq failed:", err.message);
+            console.warn("⚠️ Groq failed:", errorMessage(err));
         }
     }
 
@@ -115,7 +112,7 @@ export async function runAI(prompt: string): Promise<string> {
     ) {
         try {
             return await callGemini(prompt);
-        } catch (err: any) {
+        } catch (err: unknown) {
             geminiError = err;
 
             if (isQuotaError(err)) {
@@ -123,7 +120,7 @@ export async function runAI(prompt: string): Promise<string> {
                 geminiDisabledUntil = now + 24 * 60 * 60 * 1000;
                 console.warn("🚫 Gemini quota hit. Disabled for 24h.");
             } else {
-                console.warn("⚠️ Gemini failed:", err.message);
+                console.warn("⚠️ Gemini failed:", errorMessage(err));
             }
         }
     }
@@ -137,9 +134,9 @@ export async function runAI(prompt: string): Promise<string> {
 
         try {
             return await callOpenAI(prompt, key);
-        } catch (err: any) {
+        } catch (err: unknown) {
             openAIError = err;
-            console.error("❌ OpenAI key failed:", err.message);
+            console.error("❌ OpenAI key failed:", errorMessage(err));
 
             // Rotate ONLY on quota errors
             if (!isQuotaError(err)) break;
@@ -150,9 +147,9 @@ export async function runAI(prompt: string): Promise<string> {
     throw new Error(
         [
             "AI analysis failed.",
-            groqError ? `Groq: ${groqError.message}` : "Groq: skipped",
-            geminiError ? `Gemini: ${geminiError.message}` : "Gemini: skipped",
-            openAIError ? `OpenAI: ${openAIError.message}` : "OpenAI: skipped",
+            groqError ? `Groq: ${errorMessage(groqError)}` : "Groq: skipped",
+            geminiError ? `Gemini: ${errorMessage(geminiError)}` : "Gemini: skipped",
+            openAIError ? `OpenAI: ${errorMessage(openAIError)}` : "OpenAI: skipped",
         ].join(" | ")
     );
 }

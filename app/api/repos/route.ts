@@ -2,7 +2,14 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getOctokitForCurrentUser } from '@/app/lib/github-server';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { errorMessage, httpStatus } from '@/app/lib/errors';
+import { ensureProfile } from '@/app/lib/profile-server';
 import { Octokit } from 'octokit';
+
+type RepoMethods = Octokit['rest']['repos'];
+type GitHubRepo =
+    | Awaited<ReturnType<RepoMethods['listForAuthenticatedUser']>>['data'][number]
+    | Awaited<ReturnType<RepoMethods['listForUser']>>['data'][number];
 
 async function resolveGithubUsername(supabase: ReturnType<typeof createAdminClient>, userId: string, email?: string) {
     const { data: identity } = await supabase
@@ -29,7 +36,7 @@ export async function GET() {
         const user = await getSessionUser();
 
         const supabase = createAdminClient();
-        let githubRepos: Array<any> = [];
+        let githubRepos: GitHubRepo[] = [];
         let authMode: 'authenticated' | 'public-fallback' = 'authenticated';
 
         try {
@@ -41,7 +48,7 @@ export async function GET() {
             githubRepos = data;
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : '';
-            const status = typeof error === 'object' && error && 'status' in error ? Number((error as any).status) : undefined;
+            const status = httpStatus(error);
             const isBadCredentials = status === 401 || /bad credentials/i.test(message);
 
             if (!isBadCredentials) {
@@ -72,24 +79,7 @@ export async function GET() {
         }
 
         // Ensure profile exists for FK consistency (do not overwrite plan)
-        const { data: existingProfile } = await supabase
-            .from('profiles')
-            .select('id')
-            .eq('id', userId)
-            .maybeSingle();
-
-        if (!existingProfile) {
-            await supabase
-                .from('profiles')
-                .insert({
-                    id: userId,
-                    email: user?.email || `${userId}@placeholder.local`,
-                    full_name: user?.fullName || 'User',
-                    avatar_url: user?.avatarUrl || null,
-                    last_login_at: new Date().toISOString(),
-                    subscription_plan: 'free',
-                });
-        }
+        if (user) await ensureProfile(user, supabase);
 
         const upsertPayload = githubRepos.map((repo) => ({
             owner_username: repo.owner.login,
@@ -121,7 +111,7 @@ export async function GET() {
             return NextResponse.json({ error: reposError.message, repos: [] }, { status: 500 });
         }
 
-        const dbRepoByFullName = new Map((dbRepos || []).map((r: any) => [r.full_name, r]));
+        const dbRepoByFullName = new Map((dbRepos || []).map((r) => [r.full_name, r]));
 
         const reposWithStats = await Promise.all(
             githubRepos.map(async (ghRepo) => {
@@ -157,7 +147,7 @@ export async function GET() {
                     .order('created_at', { ascending: false })
                     .limit(20);
 
-                const latestScan = (scans || []).find((s: any) => s.status === 'completed') || (scans || [])[0] || null;
+                const latestScan = (scans || []).find((s) => s.status === 'completed') || (scans || [])[0] || null;
 
                 if (!latestScan) {
                     return {
@@ -233,10 +223,10 @@ export async function GET() {
         );
 
         return NextResponse.json({ repos: reposWithStats, authMode });
-    } catch (error: any) {
+    } catch (error: unknown) {
         console.error('[REPOS API] Unexpected error:', error);
         return NextResponse.json({
-            error: error.message || 'Internal server error',
+            error: errorMessage(error, 'Internal server error'),
             repos: []
         }, { status: 500 });
     }

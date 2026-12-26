@@ -1,0 +1,17 @@
+/**
+ * Public origin of the app. Falls back to the origin of the current request, so
+ * a missing NEXT_PUBLIC_APP_URL never sends production users to localhost.
+ */
+export function appUrl(req: Request): string {
+    const requestOrigin = new URL(req.url).origin;
+    const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+    if (!configured) return requestOrigin;
+
+    try {
+        const url = new URL(configured);
+        const isLocal = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
+        return process.env.NODE_ENV === 'production' && isLocal ? requestOrigin : url.origin;
+    } catch {
+        return requestOrigin;
+    }
+}

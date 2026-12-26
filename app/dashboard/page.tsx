@@ -4,9 +4,11 @@ import React from "react";
 import Layout from "../components/Layout";
 import RepoScanTrigger from "../components/RepoScanTrigger";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "../components/Card";
-import { Activity, Bug, Shield, LayoutDashboard, FileText, Zap, ArrowRight, GitBranch } from "lucide-react";
+import { Activity, Bug, Shield, LayoutDashboard, FileText, Zap, GitBranch } from "lucide-react";
 import Link from "next/link";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
+
+type RecentScan = { id: string; repo_full_name: string; status: string; created_at: string };
 
 export default function DashboardPage() {
     const { isSignedIn, isLoaded, user } = useSessionAuth();
@@ -19,13 +21,26 @@ export default function DashboardPage() {
         securityIssues: 0,
     });
 
-    React.useEffect(() => {
-        // Fetch user stats
-        fetch("/api/dashboard/stats")
-            .then((res) => res.json())
-            .then((data) => setStats(data))
-            .catch((err) => console.error(err));
+    const [recentScans, setRecentScans] = React.useState<RecentScan[]>([]);
+
+    const loadActivity = React.useCallback(async () => {
+        const read = async (url: string) => {
+            const res = await fetch(url, { cache: "no-store" });
+            if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+            return res.json();
+        };
+        try {
+            const [nextStats, history] = await Promise.all([read("/api/dashboard/stats"), read("/api/scan/history")]);
+            setStats(nextStats);
+            setRecentScans((history.scans || []).slice(0, 5));
+        } catch (err) {
+            console.error(err);
+        }
     }, []);
+
+    React.useEffect(() => {
+        if (isSignedIn) void loadActivity();
+    }, [isSignedIn, loadActivity]);
 
     const statCards = [
         { title: "Repo Scans", value: stats.repoScans, icon: Activity, color: "text-blue-500", bg: "bg-blue-500/10" },
@@ -64,7 +79,7 @@ export default function DashboardPage() {
                                     Welcome back, {user?.fullName || user?.email?.split('@')[0] || 'Developer'}
                                 </h1>
                                 <p className="text-gray-500 dark:text-gray-400">
-                                    Here's what's happening with your repositories today.
+                                    Here&apos;s what&apos;s happening with your repositories today.
                                 </p>
                             </div>
 
@@ -106,7 +121,7 @@ export default function DashboardPage() {
                                 </CardHeader>
                                 <CardContent>
                                     <RepoScanTrigger
-                                        onScanStart={(id) => console.log(`Scan started: ${id}`)}
+                                        onScanStart={() => void loadActivity()}
                                     />
                                 </CardContent>
                             </Card>
@@ -117,6 +132,23 @@ export default function DashboardPage() {
                                     <CardTitle>Recent Activity</CardTitle>
                                     <CardDescription>Your latest analysis reports and generations</CardDescription>
                                 </CardHeader>
+                                {recentScans.length > 0 ? (
+                                    <CardContent className="space-y-2">
+                                        {recentScans.map((scan) => (
+                                            <Link
+                                                key={scan.id}
+                                                href={`/repos/${scan.repo_full_name}`}
+                                                className="flex items-center justify-between gap-3 rounded-lg px-3 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-900/50 transition"
+                                            >
+                                                <span className="min-w-0">
+                                                    <span className="block truncate text-sm font-semibold text-gray-900 dark:text-white">{scan.repo_full_name}</span>
+                                                    <span className="block text-xs text-gray-500">{new Date(scan.created_at).toLocaleString()}</span>
+                                                </span>
+                                                <span className="shrink-0 text-xs font-bold capitalize text-gray-500 dark:text-gray-400">{scan.status}</span>
+                                            </Link>
+                                        ))}
+                                    </CardContent>
+                                ) : (
                                 <CardContent className="flex flex-col items-center justify-center py-12 text-center">
                                     <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-full mb-4">
                                         <Activity className="w-8 h-8 text-gray-300 dark:text-gray-600" />
@@ -125,6 +157,7 @@ export default function DashboardPage() {
                                         No recent activity yet. Start your first scan to see results here!
                                     </p>
                                 </CardContent>
+                                )}
                             </Card>
                         </div>
                     </div>
