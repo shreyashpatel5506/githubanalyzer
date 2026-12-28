@@ -7,38 +7,43 @@ import { errorMessage, httpStatus } from "./errors";
 // --- PROVIDERS ---
 
 // 1. GROQ
-let groqInstance: Groq | null = null;
-
-function getGroqClient() {
-    if (groqInstance) return groqInstance;
-
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-        throw new Error("GROQ_API_KEY is missing. Please provide it in your environment variables.");
-    }
-
-    groqInstance = new Groq({ apiKey });
-    return groqInstance;
+/** Every configured Groq key, without duplicates. */
+function groqKeys(): string[] {
+    const { GROQ_API_KEY, GROQ_API_KEY_1, GROQ_API_KEY_2 } = process.env;
+    return [...new Set([GROQ_API_KEY, GROQ_API_KEY_1, GROQ_API_KEY_2].map((key) => key?.trim() || "").filter(Boolean))];
 }
 
-async function callGroq(prompt: string) {
-    try {
-        const groq = getGroqClient();
-        const completion = await groq.chat.completions.create({
-            messages: [{ role: "user", content: prompt }],
-            model: GROQ_MODEL,
-        });
-        const content = completion.choices[0]?.message?.content;
-        if (!content) throw new Error("Empty Groq response");
-        return content;
-    } catch (error: unknown) {
-        console.error("Groq API Error:", error);
-        throw new Error("Failed to fetch AI response from Groq");
+type Options = {
+    /** Refuse an answer that was cut off at the length limit. Needed when the answer is a whole file. */
+    complete?: boolean;
+};
+
+const cutOff = (provider: string) => new Error(`${provider} answer was cut off`);
+
+async function callGroq(prompt: string, { complete }: Options) {
+    let lastError: unknown;
+    for (const apiKey of groqKeys()) {
+        try {
+            const completion = await new Groq({ apiKey }).chat.completions.create({
+                messages: [{ role: "user", content: prompt }],
+                model: GROQ_MODEL,
+            });
+            const choice = completion.choices[0];
+            if (complete && choice?.finish_reason === "length") throw cutOff("Groq");
+            if (!choice?.message?.content) throw new Error("Empty Groq response");
+            return choice.message.content;
+        } catch (error: unknown) {
+            console.error("Groq API Error:", errorMessage(error));
+            lastError = error;
+            // Another key helps only when this one is used up or invalid.
+            if (httpStatus(error) !== 429 && httpStatus(error) !== 401) break;
+        }
     }
+    throw lastError;
 }
 
 // 2. GEMINI
-async function callGemini(prompt: string) {
+async function callGemini(prompt: string, { complete }: Options) {
     if (!process.env.GEMINI_API_KEY) {
         throw new Error("Gemini API key missing");
     }
@@ -51,13 +56,14 @@ async function callGemini(prompt: string) {
     const result = await model.generateContent(prompt);
     const response = await result.response;
     const text = response.text();
+    if (complete && response.candidates?.[0]?.finishReason === "MAX_TOKENS") throw cutOff("Gemini");
 
     if (!text) throw new Error("Empty Gemini response");
     return text;
 }
 
 // 3. OPENAI
-async function callOpenAI(prompt: string, apiKey: string) {
+async function callOpenAI(prompt: string, apiKey: string, { complete }: Options) {
     const client = new OpenAI({ apiKey });
 
     const res = await client.chat.completions.create({
@@ -66,6 +72,7 @@ async function callOpenAI(prompt: string, apiKey: string) {
         temperature: 0.4,
     });
 
+    if (complete && res.choices[0].finish_reason === "length") throw cutOff("OpenAI");
     const content = res.choices[0].message.content;
     if (!content) throw new Error("Empty OpenAI response");
     return content;
@@ -83,11 +90,12 @@ function isQuotaError(err: unknown) {
         httpStatus(err) === 429 ||
         code === "rate_limit_exceeded" ||
         msg.includes("quota") ||
-        msg.includes("rate")
+        // Not just "rate": Gemini errors contain "generateContent".
+        /\brate[ _-]?limit/.test(msg)
     );
 }
 
-export async function runAI(prompt: string): Promise<string> {
+export async function runAI(prompt: string, options: Options = {}): Promise<string> {
     let groqError: unknown = null;
     let geminiError: unknown = null;
     let openAIError: unknown = null;
@@ -95,9 +103,9 @@ export async function runAI(prompt: string): Promise<string> {
     const now = Date.now();
 
     // 1️⃣ GROQ — FREE & FAST (PRIMARY)
-    if (process.env.GROQ_API_KEY) {
+    if (groqKeys().length > 0) {
         try {
-            return await callGroq(prompt);
+            return await callGroq(prompt, options);
         } catch (err: unknown) {
             groqError = err;
             console.warn("⚠️ Groq failed:", errorMessage(err));
@@ -111,7 +119,7 @@ export async function runAI(prompt: string): Promise<string> {
         now > geminiDisabledUntil
     ) {
         try {
-            return await callGemini(prompt);
+            return await callGemini(prompt, options);
         } catch (err: unknown) {
             geminiError = err;
 
@@ -133,7 +141,7 @@ export async function runAI(prompt: string): Promise<string> {
         if (!key) continue;
 
         try {
-            return await callOpenAI(prompt, key);
+            return await callOpenAI(prompt, key, options);
         } catch (err: unknown) {
             openAIError = err;
             console.error("❌ OpenAI key failed:", errorMessage(err));

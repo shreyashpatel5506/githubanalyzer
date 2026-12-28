@@ -8,6 +8,10 @@ import {
 } from '../lib/githubhelper';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { currentPeriod } from '@/app/lib/billing';
+import { resolveUserPlan } from '@/app/lib/entitlements';
+import { PLAN_LIMITS } from '@/app/lib/plans';
+import { ensureProfile } from '@/app/lib/profile-server';
 import { errorMessage } from '@/app/lib/errors';
 
 type GitHubRepo = {
@@ -58,7 +62,8 @@ async function fetchExactContributions(username: string, headers: HeadersInit) {
 export async function POST(req: Request) {
     try {
         const sessionUser = await getSessionUser();
-        const userId = sessionUser?.userId;
+        if (!sessionUser) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        const { userId } = sessionUser;
         const body = await req.json();
         const { username, token } = body;
 
@@ -87,6 +92,28 @@ export async function POST(req: Request) {
             );
         }
 
+        const supabase = createAdminClient();
+        await ensureProfile(sessionUser, supabase);
+
+        // One saved scan per GitHub profile. Its first owner keeps it.
+        const { data: saved, error: savedError } = await supabase
+            .from('scanned_profiles').select('scanned_by_user_id')
+            .eq('github_user_id', String(profileData.data.id)).maybeSingle();
+        if (savedError) throw new Error(savedError.message);
+        const isOwn = saved?.scanned_by_user_id === userId;
+
+        // The same monthly count the profile page shows. Scanning a saved profile again is free.
+        const limit: number = PLAN_LIMITS[await resolveUserPlan(userId, supabase)].profile_scan;
+        if (limit !== -1 && !isOwn) {
+            const { count, error: countError } = await supabase
+                .from('scanned_profiles').select('*', { count: 'exact', head: true })
+                .eq('scanned_by_user_id', userId).gte('created_at', currentPeriod().period_start);
+            if (countError) throw new Error(countError.message);
+            if ((count || 0) >= limit) {
+                return NextResponse.json({ error: 'Monthly profile scan limit reached for your current plan.' }, { status: 403 });
+            }
+        }
+
         // 3. Fetch Contributions & Repos (Parallel)
         const [contributions, reposRes] = await Promise.all([
             fetchExactContributions(safeUsername, headers),
@@ -105,16 +132,15 @@ export async function POST(req: Request) {
         };
 
         // 4. Store in Supabase
-        const supabase = createAdminClient();
 
         // Upsert scanned_profile
-        const { data: scannedProfile, error: profileError } = await supabase
+        const { data: scannedProfile, error: profileError } = saved?.scanned_by_user_id && !isOwn ? { data: null, error: null } : await supabase
             .from('scanned_profiles')
             .upsert({
                 github_user_id: profileData.data.id.toString(),
                 username: profileData.data.login,
                 profile_metadata: profileData.data,
-                scanned_by_user_id: userId || null,
+                scanned_by_user_id: userId,
                 last_scanned_at: new Date().toISOString(),
             }, { onConflict: 'github_user_id' })
             .select()
@@ -123,7 +149,7 @@ export async function POST(req: Request) {
         if (profileError) {
             console.error("Error storing scanned profile:", profileError);
             return NextResponse.json(
-                { error: 'Failed to store profile data', details: profileError.message },
+                { error: 'Failed to store profile data' },
                 { status: 500 }
             );
         } else if (scannedProfile) {
@@ -157,13 +183,7 @@ export async function POST(req: Request) {
             repos: repos,
             // Calculate some convenient stats for the frontend
             pullRequests: {
-                open: finalContributions.totalPullRequestContributions, // This is total, not open/merged split perfectly from this API, but used as placeholder
-                merged: 0, // GraphQL implementation above only gets `totalPullRequestContributions`. 
-                // If we want "merged", we'd need a more complex query. 
-                // For now, mapping 'total' to 'open' as a rough proxy or just creating the shape the frontend expects.
-                // The frontend expects `pullRequests.open` and `pullRequests.merged`.
-                // The `fetchExactContributions` returns total. 
-                // I'll map total to `mapped_total` and 0 to merged for now, or just pass `total`.
+                total: finalContributions.totalPullRequestContributions, // Opened in the last 90 days
             },
             recentActivity: {
                 commits: finalContributions.totalCommitContributions,
@@ -172,8 +192,9 @@ export async function POST(req: Request) {
         });
 
     } catch (error: unknown) {
+        console.error('Profile scan error:', errorMessage(error));
         return NextResponse.json(
-            { error: `Internal Server Error: ${errorMessage(error)}` },
+            { error: 'The profile could not be scanned. Please try again.' },
             { status: 500 }
         );
     }

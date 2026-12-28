@@ -37,6 +37,21 @@ function aggregateByPeriod(points: Array<{ date: Date; count: number }>, mode: '
     .map(([period, count]) => ({ period, count }));
 }
 
+/** Commits per person since one year ago. GitHub may still be counting (202), then the list is empty. */
+async function contributorsLastYear(octokit: Octokit, owner: string, repo: string): Promise<CommitContributor[]> {
+  const { data } = await octokit.rest.repos.getContributorsStats({ owner, repo }).catch(() => ({ data: [] }));
+  if (!Array.isArray(data)) return [];
+  const since = Date.now() / 1000 - 365 * 24 * 60 * 60;
+  return data
+    .map(({ author, weeks }) => ({
+      author: author?.login || 'unknown',
+      commits: weeks.reduce((total, week) => total + (Number(week.w) >= since ? Number(week.c) : 0), 0),
+    }))
+    .filter(({ commits }) => commits > 0)
+    .sort((a, b) => b.commits - a.commits)
+    .slice(0, 10);
+}
+
 export async function getCommitAnalytics(octokit: Octokit, owner: string, repo: string): Promise<CommitAnalyticsResult> {
   const fallback: CommitAnalyticsResult = {
     weekly: [],
@@ -68,7 +83,7 @@ export async function getCommitAnalytics(octokit: Octokit, owner: string, repo: 
         weekly,
         monthly,
         yearly,
-        contributors: [],
+        contributors: await contributorsLastYear(octokit, owner, repo),
         totalCommitsLastYear: weekly.reduce((acc, row) => acc + row.count, 0),
       };
     }

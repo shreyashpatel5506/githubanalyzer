@@ -2,14 +2,29 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getOctokitForCurrentUser } from '@/app/lib/github-server';
 import { getSessionUser } from '@/app/lib/auth-server';
-import { errorMessage, httpStatus } from '@/app/lib/errors';
+import { httpStatus } from '@/app/lib/errors';
 import { ensureProfile } from '@/app/lib/profile-server';
 import { Octokit } from 'octokit';
+
+/** GitHub returns 100 repositories per page. */
+const MAX_PAGES = 5;
+const CHUNK = 100;
 
 type RepoMethods = Octokit['rest']['repos'];
 type GitHubRepo =
     | Awaited<ReturnType<RepoMethods['listForAuthenticatedUser']>>['data'][number]
     | Awaited<ReturnType<RepoMethods['listForUser']>>['data'][number];
+
+/** Loads pages until the last one. A repository updated in between can appear twice, so keep one. */
+async function loadPages(load: (page: number) => Promise<GitHubRepo[]>): Promise<GitHubRepo[]> {
+    const repos = new Map<number, GitHubRepo>();
+    for (let page = 1; page <= MAX_PAGES; page++) {
+        const items = await load(page);
+        for (const item of items) repos.set(item.id, item);
+        if (items.length < 100) break;
+    }
+    return [...repos.values()];
+}
 
 async function resolveGithubUsername(supabase: ReturnType<typeof createAdminClient>, userId: string, email?: string) {
     const { data: identity } = await supabase
@@ -40,12 +55,12 @@ export async function GET() {
         let authMode: 'authenticated' | 'public-fallback' = 'authenticated';
 
         try {
-            const { data } = await octokit.rest.repos.listForAuthenticatedUser({
+            githubRepos = await loadPages(async (page) => (await octokit.rest.repos.listForAuthenticatedUser({
                 sort: 'updated',
                 per_page: 100,
+                page,
                 affiliation: 'owner,collaborator,organization_member',
-            });
-            githubRepos = data;
+            })).data);
         } catch (error: unknown) {
             const message = error instanceof Error ? error.message : '';
             const status = httpStatus(error);
@@ -68,13 +83,13 @@ export async function GET() {
             }
 
             const publicOctokit = new Octokit();
-            const { data } = await publicOctokit.rest.repos.listForUser({
+            githubRepos = await loadPages(async (page) => (await publicOctokit.rest.repos.listForUser({
                 username: githubUsername,
                 sort: 'updated',
                 per_page: 100,
+                page,
                 type: 'owner',
-            });
-            githubRepos = data;
+            })).data);
             authMode = 'public-fallback';
         }
 
@@ -91,27 +106,33 @@ export async function GET() {
             language: repo.language || 'Unknown',
         }));
 
-        if (upsertPayload.length > 0) {
+        const dbRepos: Array<{ id: string; full_name: string }> = [];
+        for (let start = 0; start < upsertPayload.length; start += CHUNK) {
+            const chunk = upsertPayload.slice(start, start + CHUNK);
             const { error: upsertError } = await supabase
                 .from('repositories')
-                .upsert(upsertPayload, { onConflict: 'github_repo_id' });
-
+                .upsert(chunk, { onConflict: 'github_repo_id' });
             if (upsertError) console.error('[REPOS API] Upsert warning:', upsertError);
+
+            const { data, error: reposError } = await supabase
+                .from('repositories')
+                .select('id, full_name')
+                .eq('owner_user_id', userId)
+                .in('full_name', chunk.map((repo) => repo.full_name))
+                .order('id', { ascending: false });
+            if (reposError) throw new Error(reposError.message);
+            dbRepos.push(...data);
         }
 
-        const repoFullNames = githubRepos.map((r) => r.full_name);
-        const { data: dbRepos, error: reposError } = await supabase
-            .from('repositories')
-            .select('id, full_name')
-            .eq('owner_user_id', userId)
-            .in('full_name', repoFullNames.length > 0 ? repoFullNames : ['__none__'])
-            .order('id', { ascending: false });
+        const { data: scans, error: scansError } = await supabase
+            .from('repo_scans')
+            .select('id, repo_id, status, created_at')
+            .eq('requested_by_user_id', userId)
+            .order('created_at', { ascending: false })
+            .limit(1000);
+        if (scansError) throw new Error(scansError.message);
 
-        if (reposError) {
-            return NextResponse.json({ error: reposError.message, repos: [] }, { status: 500 });
-        }
-
-        const dbRepoByFullName = new Map((dbRepos || []).map((r) => [r.full_name, r]));
+        const dbRepoByFullName = new Map(dbRepos.map((r) => [r.full_name, r]));
 
         const reposWithStats = await Promise.all(
             githubRepos.map(async (ghRepo) => {
@@ -139,15 +160,9 @@ export async function GET() {
                     };
                 }
 
-                const { data: scans } = await supabase
-                    .from('repo_scans')
-                    .select('id, status, created_at')
-                    .eq('repo_id', dbRepo.id)
-                    .eq('requested_by_user_id', userId)
-                    .order('created_at', { ascending: false })
-                    .limit(20);
-
-                const latestScan = (scans || []).find((s) => s.status === 'completed') || (scans || [])[0] || null;
+                const repoScans = scans.filter((scan) => scan.repo_id === dbRepo.id);
+                // Only a completed scan has results to show.
+                const latestScan = repoScans.find((scan) => scan.status === 'completed');
 
                 if (!latestScan) {
                     return {
@@ -167,6 +182,7 @@ export async function GET() {
                         last_pushed_at: ghRepo.pushed_at,
                         scanned: false,
                         lastScanDate: null,
+                        scanStatus: repoScans[0]?.status,
                         stats: null,
                     };
                 }
@@ -211,7 +227,7 @@ export async function GET() {
                     last_pushed_at: ghRepo.pushed_at,
                     scanned: true,
                     lastScanDate: latestScan.created_at,
-                    scanStatus: latestScan.status,
+                    scanStatus: repoScans[0].status,
                     stats: {
                         code_smells: smellCount,
                         bugs: bugCount,
@@ -226,7 +242,7 @@ export async function GET() {
     } catch (error: unknown) {
         console.error('[REPOS API] Unexpected error:', error);
         return NextResponse.json({
-            error: errorMessage(error, 'Internal server error'),
+            error: 'We could not load your repositories. Please try again.',
             repos: []
         }, { status: 500 });
     }

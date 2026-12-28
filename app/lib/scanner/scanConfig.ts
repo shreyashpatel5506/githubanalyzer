@@ -5,6 +5,8 @@ export const SCAN_CONFIG = {
     '.js', '.jsx', '.ts', '.tsx',
     '.json', '.yaml', '.yml', '.sql',
     '.env', '.md', '.mjs', '.cjs', '.cts', '.mts',
+    // These get a smaller set of checks, see textRules.ts.
+    '.py', '.java', '.go', '.php', '.rb', '.cs', '.kt',
   ]),
   EXCLUDED_DIRS: new Set([
     'node_modules', '.next', 'dist', 'build', 'coverage',

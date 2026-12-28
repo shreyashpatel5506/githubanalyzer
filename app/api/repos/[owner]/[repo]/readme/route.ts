@@ -17,16 +17,16 @@ export async function GET(
         const { owner, repo } = await params;
         const supabase = createAdminClient();
 
+        /** `readme` is the file on GitHub, `generated` the newest one made here. */
+        let current: string | null = null;
         const github = await getOctokitForCurrentUser();
         if (github.ok && github.octokit) {
             try {
                 const ghReadme = await github.octokit.rest.repos.getReadme({ owner, repo });
                 const content = Buffer.from(ghReadme.data.content || '', 'base64').toString('utf-8');
-                if (content?.trim()) {
-                    return NextResponse.json({ readme: content });
-                }
+                if (content.trim()) current = content;
             } catch {
-                // Fall back to generated README from DB.
+                // No README on GitHub.
             }
         }
 
@@ -37,7 +37,7 @@ export async function GET(
             .eq('name', repo);
 
         if (!repositories?.length) {
-            return NextResponse.json({ readme: null });
+            return NextResponse.json({ readme: current, generated: null });
         }
 
         const { data: readme } = await supabase
@@ -49,9 +49,10 @@ export async function GET(
             .limit(1)
             .maybeSingle();
 
-        return NextResponse.json({ readme: readme?.content || null });
+        const generated = readme?.content || null;
+        return NextResponse.json({ readme: current || generated, generated });
     } catch (error: unknown) {
         console.error('README fetch error:', error);
-        return NextResponse.json({ readme: null });
+        return NextResponse.json({ error: 'We could not load the README. Please try again.' }, { status: 500 });
     }
 }

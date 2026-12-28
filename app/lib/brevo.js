@@ -23,7 +23,7 @@ export async function sendBrevoEmail(params) {
             body: JSON.stringify({
                 sender: {
                     email: senderEmail,
-                    name: 'GitProfile AI',
+                    name: 'ClarityCode',
                 },
                 to: [
                     {
@@ -51,7 +51,7 @@ export async function sendBrevoEmail(params) {
                 </div>
                 <div class="content">
                   <p>Hi ${name ? `${name}` : 'there'},</p>
-                  <p>Thank you for scanning your GitHub profile with GitProfile AI! We've analyzed your profile and found some interesting insights.</p>
+                  <p>Thank you for scanning your GitHub profile with ClarityCode! We've analyzed your profile and found some interesting insights.</p>
                   <p>To save your results and access premium features, please complete your account:</p>
                   <center>
                     <a href="${magicLink}" class="cta-button">Claim Your Account</a>
@@ -60,7 +60,7 @@ export async function sendBrevoEmail(params) {
                   <p>This link will expire in 24 hours.</p>
                 </div>
                 <div class="footer">
-                  <p>© 2026 GitProfile AI. All rights reserved.</p>
+                  <p>© 2026 ClarityCode. All rights reserved.</p>
                   <p>Guest ID: ${guestId}</p>
                 </div>
               </div>
@@ -113,7 +113,7 @@ export async function sendWelcomeEmail(email, name) {
             body: JSON.stringify({
                 sender: {
                     email: senderEmail,
-                    name: 'GitProfile AI',
+                    name: 'ClarityCode',
                 },
                 to: [
                     {
@@ -121,7 +121,7 @@ export async function sendWelcomeEmail(email, name) {
                         name: name || 'User',
                     },
                 ],
-                subject: '👋 Welcome to GitProfile AI!',
+                subject: '👋 Welcome to ClarityCode!',
                 htmlContent: `
           <html>
             <head>
@@ -138,7 +138,7 @@ export async function sendWelcomeEmail(email, name) {
             <body>
               <div class="container">
                 <div class="header">
-                  <h1>Welcome to GitProfile AI! 🚀</h1>
+                  <h1>Welcome to ClarityCode! 🚀</h1>
                 </div>
                 <div class="content">
                   <p>Hi ${name ? `${name}` : 'there'},</p>
@@ -150,7 +150,7 @@ export async function sendWelcomeEmail(email, name) {
                     <div class="feature-item">✅ Repository analysis & suggestions</div>
                   </div>
                   <center>
-                    <a href="https://gitprofileai.vercel.app/dashboard" class="cta-button">Go to Dashboard</a>
+                    <a href="${(process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/$/, '')}/dashboard" class="cta-button">Go to Dashboard</a>
                   </center>
                 </div>
               </div>

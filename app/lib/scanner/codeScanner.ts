@@ -4,6 +4,8 @@ import { detectSmells, Smell } from './smellDetectors';
 import { getScanLimits } from './scanConfig';
 import { analyzeDatabaseArtifacts } from './databaseAnalyzer';
 
+const PARALLEL_DOWNLOADS = 8;
+
 export interface ScanOptions {
   branch?: string | null;
   token?: string | null;
@@ -20,6 +22,10 @@ export interface ScanResult {
   branch: string;
   timestamp: string;
   filesAnalyzed: number;
+  /** Paths of every file in the repository, scanned or not. */
+  filePaths: string[];
+  /** True when the repository could not be read well enough to trust the result. */
+  incomplete: boolean;
   smells: SmellWithFile[];
   bugs: SmellWithFile[];
   securityIssues: SmellWithFile[];
@@ -56,6 +62,8 @@ export async function scanRepositoryFiles(
     branch: branch || 'main',
     timestamp: new Date().toISOString(),
     filesAnalyzed: 0,
+    filePaths: [],
+    incomplete: false,
     smells: [],
     bugs: [],
     securityIssues: [],
@@ -113,9 +121,12 @@ export async function scanRepositoryFiles(
         }));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown tree fetch error';
+      result.incomplete = true;
       result.errors.push(`Failed to fetch repository tree: ${message}`);
       return result;
     }
+
+    result.filePaths = treeItems.map(({ path }) => path);
 
     // 3. Filter files
     const { scannable } = filterFilesForScanning(treeItems, {
@@ -128,42 +139,50 @@ export async function scanRepositoryFiles(
       return result;
     }
 
-    // 4. Fetch and analyze each file
+    // 4. Fetch the files a few at a time, then analyze them in a fixed order
     let totalComplexity = 0;
-    const fetchedFiles: Array<{ path: string; content: string }> = [];
-
-    for (const file of scannable) {
-      try {
-        const contentResponse = await octokit.rest.repos.getContent({
-          owner,
-          repo,
-          path: file.path,
-          ref: targetBranch!,
-        });
-
-        const fileData = contentResponse.data as { content?: string } | Array<unknown>;
-
-        if (!fileData || Array.isArray(fileData) || !fileData.content) continue;
-
-        const content = Buffer.from(fileData.content, 'base64').toString('utf-8');
-        fetchedFiles.push({ path: file.path, content });
-
-        const analysis = detectSmells(content, file.path);
-        result.filesAnalyzed++;
-        totalComplexity += analysis.metrics.complexity;
-
-        for (const smell of analysis.smells) {
-          const enriched: SmellWithFile = { ...smell, file: file.path };
-          result.smells.push(enriched);
-
-          if (smell.category === 'security') result.securityIssues.push(enriched);
-          else if (smell.category === 'reliability') result.bugs.push(enriched);
-          else result.codeSmells.push(enriched);
+    const contents = new Array<string | null>(scannable.length).fill(null);
+    let next = 0;
+    let failed = 0;
+    let lastError = '';
+    const download = async () => {
+      while (next < scannable.length) {
+        const index = next++;
+        try {
+          const { data } = await octokit.rest.repos.getContent({ owner, repo, path: scannable[index].path, ref: targetBranch! });
+          const encoded = Array.isArray(data) ? undefined : (data as { content?: string }).content;
+          if (encoded) contents[index] = Buffer.from(encoded, 'base64').toString('utf-8');
+        } catch (err: unknown) {
+          failed++;
+          lastError = err instanceof Error ? err.message : 'Unknown error';
         }
-      } catch {
-        // Skip files that can't be fetched without failing whole analysis
       }
-    }
+    };
+    await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, download));
+
+    if (failed > 0) result.errors.push(`${failed} of ${scannable.length} files could not be read: ${lastError}`);
+    // Results from less than half of the files would look better than the repository is.
+    result.incomplete = failed > scannable.length / 2;
+
+    const fetchedFiles: Array<{ path: string; content: string }> = [];
+    scannable.forEach((file, index) => {
+      const content = contents[index];
+      if (content === null) return;
+      fetchedFiles.push({ path: file.path, content });
+
+      const analysis = detectSmells(content, file.path);
+      result.filesAnalyzed++;
+      totalComplexity += analysis.metrics.complexity;
+
+      for (const smell of analysis.smells) {
+        const enriched: SmellWithFile = { ...smell, file: file.path };
+        result.smells.push(enriched);
+
+        if (smell.category === 'security') result.securityIssues.push(enriched);
+        else if (smell.category === 'reliability') result.bugs.push(enriched);
+        else result.codeSmells.push(enriched);
+      }
+    });
 
     // 4b. Cross-file database-aware analysis
     const dbFindings = analyzeDatabaseArtifacts(fetchedFiles);
@@ -210,6 +229,7 @@ export async function scanRepositoryFiles(
     };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown scan error';
+    result.incomplete = true;
     result.errors.push(`Scan error: ${message}`);
   }
 

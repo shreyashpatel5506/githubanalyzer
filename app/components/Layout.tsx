@@ -75,6 +75,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                             <Link href="/dashboard" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
                                 Dashboard
                             </Link>
+                            <Link href="/history" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
+                                History
+                            </Link>
                             <Link href="/pricing" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
                                 Pricing
                             </Link>

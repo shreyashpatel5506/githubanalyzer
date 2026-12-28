@@ -92,6 +92,15 @@ export function normalizeSecurityRow(row: FindingRow): NormalizedFinding {
   };
 }
 
+/**
+ * 1 to 100, higher is better. Findings are weighed against the size of the
+ * scanned code, so a large repository does not score 1 only for being large.
+ */
+export function healthScore(counts: { bugs: number; security: number; smells: number }, filesAnalyzed: number): number {
+  const penalty = counts.bugs * 8 + counts.security * 12 + counts.smells * 3;
+  return Math.max(1, Math.round(100 - penalty / Math.max(1, filesAnalyzed / 10)));
+}
+
 export function findingsFromSnapshot(metrics: SnapshotMetrics, key: 'code_smells' | 'bugs' | 'security_issues'): NormalizedFinding[] {
   const raw = metrics?.findings?.[key];
   if (!Array.isArray(raw)) return [];
@@ -109,7 +118,7 @@ export function findingsFromSnapshot(metrics: SnapshotMetrics, key: 'code_smells
 
 /**
  * The finding tables do not store every detail (security issues have no file or
- * line, bugs have no line). The scan snapshot does, so fill the gaps from it.
+ * line, bugs have no line or severity, and critical is saved as high). The scan snapshot does, so fill the gaps from it.
  * The database ID stays, because pull request creation looks the finding up by it.
  */
 export function addDetails(rows: NormalizedFinding[], stored: NormalizedFinding[]): NormalizedFinding[] {
@@ -119,6 +128,6 @@ export function addDetails(rows: NormalizedFinding[], stored: NormalizedFinding[
       item.explanation === row.explanation && (row.fileName === 'unknown' || item.fileName === row.fileName));
     if (index === -1) return row;
     const [match] = unused.splice(index, 1);
-    return { ...row, fileName: match.fileName, line: match.line, suggestedFix: match.suggestedFix };
+    return { ...row, fileName: match.fileName, line: match.line, severity: match.severity, suggestedFix: match.suggestedFix };
   });
 }

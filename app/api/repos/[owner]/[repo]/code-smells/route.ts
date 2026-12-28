@@ -31,7 +31,7 @@ export async function GET(
         const stored = findingsFromSnapshot(scan.metrics, 'code_smells');
         const smells = rows.length > 0 ? addDetails(rows.map(normalizeCodeSmellRow), stored) : stored;
 
-        return NextResponse.json({ smells: sortBySeverity(smells), scannedBranch: scan.branch });
+        return NextResponse.json({ smells: sortBySeverity(smells), scannedBranch: scan.branch, scannedAt: scan.scannedAt });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Code smells fetch error:', error);

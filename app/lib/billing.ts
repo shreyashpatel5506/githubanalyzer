@@ -157,7 +157,8 @@ export async function runWithLimit<T>(
     }
 }
 
-async function giveBack(supabase: SupabaseClient, userId: string, column: UsageColumn): Promise<void> {
+/** Takes one use off a counter, never below zero. */
+export async function giveBack(supabase: SupabaseClient, userId: string, column: UsageColumn): Promise<void> {
     for (let attempt = 0; attempt < 8; attempt++) {
         const usage = await getUsage(supabase, { user_id: userId });
         const used = usage[column] ?? 0;
@@ -166,5 +167,22 @@ async function giveBack(supabase: SupabaseClient, userId: string, column: UsageC
             .update({ [column]: used - 1 }).eq('id', usage.id).eq(column, used).select('id');
         if (error) throw new Error(error.message);
         if (data.length > 0) return;
+    }
+}
+
+const GUEST_PROFILE_REVIEWS = 60;
+const USER_PROFILE_REVIEWS = 300;
+
+/**
+ * Stops one visitor from using up the shared AI quota. The limits are far above
+ * normal use. When the counter cannot be reached, the review still works.
+ */
+export async function allowProfileReview(visitor: string, signedIn: boolean, supabase?: SupabaseClient): Promise<boolean> {
+    try {
+        const guest_id = `profile-review:${createHash('sha256').update(visitor).digest('hex')}`;
+        return await consume(supabase ?? createAdminClient(), { guest_id }, 'deep_scans', signedIn ? USER_PROFILE_REVIEWS : GUEST_PROFILE_REVIEWS);
+    } catch (error) {
+        console.error('[USAGE] Profile review could not be counted:', error);
+        return true;
     }
 }

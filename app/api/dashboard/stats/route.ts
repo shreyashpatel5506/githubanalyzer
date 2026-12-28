@@ -18,38 +18,34 @@ export async function GET() {
         // Get usage stats
         const usage = await getUsage(supabase, { user_id: userId })
 
-        // Get total bugs found
-        const { data: scans } = await supabase
+        // Only the newest scan of each repository counts, so a rescan does not count a finding twice.
+        const { data: scans, error: scansError } = await supabase
             .from('repo_scans')
-            .select('id')
+            .select('id, repo_id')
             .eq('requested_by_user_id', userId)
+            .eq('status', 'completed')
+            .order('created_at', { ascending: false })
+            .limit(1000)
+        if (scansError) throw new Error(scansError.message)
 
-        const scanIds = scans?.map((s) => s.id) || []
+        const newest = new Map<string, string>()
+        for (const { id, repo_id } of scans) if (!newest.has(repo_id)) newest.set(repo_id, id)
+        const scanIds = [...newest.values()]
 
-        let bugsCount = 0
-        let securityCount = 0
-        let smellsCount = 0
-
-        if (scanIds.length > 0) {
-            const { count: bugs } = await supabase
-                .from('bugs')
-                .select('*', { count: 'exact', head: true })
-                .in('repo_scan_id', scanIds)
-
-            const { count: security } = await supabase
-                .from('security_issues')
-                .select('*', { count: 'exact', head: true })
-                .in('repo_scan_id', scanIds)
-
-            const { count: smells } = await supabase
-                .from('code_smells')
-                .select('*', { count: 'exact', head: true })
-                .in('repo_scan_id', scanIds)
-
-            bugsCount = bugs || 0
-            securityCount = security || 0
-            smellsCount = smells || 0
+        const countFindings = async (table: string) => {
+            let total = 0
+            for (let start = 0; start < scanIds.length; start += 100) {
+                const { count, error } = await supabase
+                    .from(table)
+                    .select('*', { count: 'exact', head: true })
+                    .in('repo_scan_id', scanIds.slice(start, start + 100))
+                if (error) throw new Error(`${table}: ${error.message}`)
+                total += count || 0
+            }
+            return total
         }
+        const [bugsCount, securityCount, smellsCount] = await Promise.all(
+            ['bugs', 'security_issues', 'code_smells'].map(countFindings))
 
         return NextResponse.json({
             repoScans: usage.repo_scans || 0,

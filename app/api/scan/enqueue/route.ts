@@ -2,16 +2,14 @@ import { NextResponse, after } from 'next/server';
 import crypto from 'crypto';
 import { appUrl } from '@/app/lib/app-url';
 import { getSessionUser } from '@/app/lib/auth-server';
-import { PlanLimitError, checkAndIncrementLimit, checkGuestLimit } from '@/app/lib/billing';
+import { PlanLimitError, checkAndIncrementLimit, checkGuestLimit, giveBack } from '@/app/lib/billing';
 import { resolveUserPlan } from '@/app/lib/entitlements';
 import { getGitHubTokenForCurrentUser } from '@/app/lib/github-server';
 import { ensureProfile } from '@/app/lib/profile-server';
 import { RepositoryLookupError, upsertRepository } from '@/app/lib/repository';
+import { STALE_SCAN_MS, failScan } from '@/app/lib/scan-status';
 import { workerToken } from '@/app/lib/session-token';
 import { createAdminClient } from '@/app/lib/supabase';
-
-/** A scan that is still unfinished after this long was interrupted, so a new one may start. */
-const STALE_SCAN_MS = 15 * 60 * 1000;
 
 function guestIdOf(req: Request): string {
     const userAgent = req.headers.get('user-agent') || 'unknown';
@@ -64,7 +62,10 @@ export async function POST(req: Request) {
             .from('repo_scans')
             .insert({ repo_id: repoId, requested_by_user_id: userId, status: 'pending', started_at: new Date().toISOString() })
             .select('id').single();
-        if (scanError) throw scanError;
+        if (scanError) {
+            if (userId) await giveBack(supabase, userId, 'repo_scans');
+            throw scanError;
+        }
 
         // after() keeps the server alive until the worker request is really sent.
         const workerUrl = `${appUrl(req)}/api/workers/scan`;
@@ -79,9 +80,8 @@ export async function POST(req: Request) {
                 throw new Error(`Worker answered ${res.status}`);
             } catch (error) {
                 console.error('[SCAN ENQUEUE] Worker failed:', error);
-                await supabase.from('repo_scans')
-                    .update({ status: 'failed', error_message: 'The scan could not be completed.' })
-                    .eq('id', scan.id).eq('status', 'pending');
+                await failScan(supabase, scan.id, 'The scan could not be completed. Please try again.')
+                    .catch((cause) => console.error('[SCAN ENQUEUE] Could not close the scan:', cause));
             }
         });
 

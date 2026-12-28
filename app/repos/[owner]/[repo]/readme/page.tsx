@@ -14,30 +14,31 @@ export default function ReadmePage() {
     const repo = params.repo as string;
 
     const [readme, setReadme] = useState<string>("");
+    /** False while the text is the README that is already on GitHub. */
+    const [isGenerated, setIsGenerated] = useState(false);
     const [loading, setLoading] = useState(false);
     const [generating, setGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
     const [creatingPR, setCreatingPR] = useState(false);
     const [showUpgrade, setShowUpgrade] = useState(false);
 
-    useEffect(() => {
-        fetchReadme();
-    }, [owner, repo]);
-
     const fetchReadme = async () => {
         setLoading(true);
         try {
             const res = await fetch(`/api/repos/${owner}/${repo}/readme`);
             const data = await res.json();
-            if (data.readme) {
-                setReadme(data.readme);
-            }
+            setReadme(data.generated || data.readme || "");
+            setIsGenerated(Boolean(data.generated));
         } catch (err) {
             console.error(err);
         } finally {
             setLoading(false);
         }
     };
+
+    useEffect(() => {
+        fetchReadme();
+    }, [owner, repo]);
 
     const handleGenerate = async () => {
         setGenerating(true);
@@ -54,6 +55,7 @@ export default function ReadmePage() {
                 setShowUpgrade(true);
             } else if (res.ok) {
                 setReadme(data.content);
+                setIsGenerated(true);
             } else {
                 alert(data.error || "Failed to generate README");
             }
@@ -107,7 +109,7 @@ export default function ReadmePage() {
                         <span className="text-white">README</span>
                     </div>
 
-                    <div className="flex items-center justify-between mb-8">
+                    <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
                         <div>
                             <h1 className="text-4xl font-bold text-white mb-2">README Generator</h1>
                             <p className="text-gray-300">AI-powered README documentation</p>
@@ -117,7 +119,7 @@ export default function ReadmePage() {
                             disabled={generating}
                             className="bg-linear-to-r from-green-500 to-teal-500 text-white px-6 py-3 rounded-lg font-semibold hover:shadow-lg hover:shadow-green-500/50 disabled:opacity-50 transition-all"
                         >
-                            {generating ? "Generating..." : readme ? "Regenerate README" : "Generate README"}
+                            {generating ? "Generating..." : isGenerated ? "Regenerate README" : "Generate README"}
                         </button>
                     </div>
 
@@ -135,8 +137,8 @@ export default function ReadmePage() {
                         <div className="space-y-6">
                             {/* Preview */}
                             <div className="bg-white/10 backdrop-blur-lg rounded-2xl p-8 border border-white/20">
-                                <div className="flex items-center justify-between mb-6">
-                                    <h2 className="text-2xl font-bold text-white">Generated README</h2>
+                                <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+                                    <h2 className="text-2xl font-bold text-white">{isGenerated ? "Generated README" : "Current README on GitHub"}</h2>
                                     <div className="flex gap-3">
                                         <button
                                             onClick={handleCopy}
@@ -147,7 +149,8 @@ export default function ReadmePage() {
                                         </button>
                                         <button
                                             onClick={handleCreatePR}
-                                            disabled={creatingPR}
+                                            disabled={creatingPR || !isGenerated}
+                                            title={isGenerated ? undefined : "Generate a README first"}
                                             className="flex items-center gap-2 bg-linear-to-r from-purple-500 to-pink-500 hover:shadow-lg text-white px-4 py-2 rounded-lg transition-all text-sm disabled:opacity-50"
                                         >
                                             <GitPullRequest size={16} />

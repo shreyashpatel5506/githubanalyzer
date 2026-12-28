@@ -81,8 +81,7 @@ export default function ReposPage() {
             const data = await res.json();
 
             if (res.ok) {
-                alert(`Deep analysis started for ${repoFullName}!`);
-                loadRepos();
+                // That page follows the scan and shows the results.
                 router.push(`/repos/${owner}/${repo}/deep-analysis`);
             } else {
                 alert(`Error: ${data.error || "Failed to start analysis"}`);
@@ -287,6 +286,13 @@ export default function ReposPage() {
                                                 </div>
                                             )}
                                         </div>
+                                    )}
+
+                                    {repo.scanStatus === "failed" && (
+                                        <p className="mb-3 text-xs font-medium text-red-600 dark:text-red-400">The last scan failed. Please run it again.</p>
+                                    )}
+                                    {(repo.scanStatus === "pending" || repo.scanStatus === "processing") && (
+                                        <p className="mb-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">A scan is running.</p>
                                     )}
 
                                     <div className="mt-auto space-y-3">

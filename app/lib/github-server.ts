@@ -1,6 +1,7 @@
 import { Octokit } from 'octokit';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { decryptToken } from '@/app/lib/token-crypto';
 import { createClient } from '@/lib/supabase/server';
 
 export async function getGitHubTokenForCurrentUser() {
@@ -21,7 +22,7 @@ export async function getGitHubTokenForCurrentUser() {
     .limit(1)
     .maybeSingle();
 
-  let token = identity?.access_token || null;
+  let token = decryptToken(identity?.access_token);
 
   if (!token) {
     try {

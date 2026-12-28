@@ -158,9 +158,11 @@ async function countItems(url: string, headers: HeadersInit): Promise<number> {
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
 
+/** Commits of the last 90 days, the same period signed-in users get. */
 async function estimateCommits(username: string, repos: GitHubRepo[], headers: HeadersInit) {
+    const since = new Date(Date.now() - ACTIVE_DAYS_THRESHOLD * 86400000).toISOString();
     return sum(await Promise.all(repos.slice(0, 10).map((repo) =>
-        countItems(`${GITHUB_API}/repos/${username}/${repo.name}/commits?author=${username}&per_page=1`, headers))));
+        countItems(`${GITHUB_API}/repos/${username}/${repo.name}/commits?author=${username}&since=${since}&per_page=1`, headers))));
 }
 
 async function estimatePRBreakdown(username: string, repos: GitHubRepo[], headers: HeadersInit) {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Layout from "@/app/components/Layout";
 import { useParams, usePathname, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -20,9 +20,12 @@ import {
     ShieldCheck,
     BookOpen,
     ScanSearch,
+    FileText,
 } from "lucide-react";
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/app/components/Card";
+import { useRepoScan } from "@/app/lib/use-repo-scan";
+import { errorMessage } from "@/app/lib/errors";
 
 interface RepoDetails {
     id: string;
@@ -54,8 +57,14 @@ interface RepoDetails {
         bugs: number;
         security_issues: number;
         maintainability_concerns?: number;
-        overall_score?: number;
+        overall_score?: number | null;
         has_readme: boolean;
+    };
+    scan: {
+        scanned: boolean;
+        scanned_at: string | null;
+        running_scan_id: string | null;
+        last_error: string | null;
     };
     issues?: Array<{
         id: string;
@@ -92,14 +101,14 @@ interface RepoDetails {
         created_at: string;
     }>;
     aiAnalysis?: {
-        summary?: string;
-        healthScore?: number;
+        summary?: string | null;
+        healthScore?: number | null;
         scores?: {
-            maintainability?: number;
-            security?: number;
-            performance?: number;
-            documentation?: number;
-            testing?: number;
+            maintainability?: number | null;
+            security?: number | null;
+            performance?: number | null;
+            documentation?: number | null;
+            testing?: number | null;
         };
         sections?: {
             strengths?: Array<{ title?: string; description?: string }>;
@@ -122,71 +131,47 @@ export default function RepoDetailPage() {
     const [details, setDetails] = useState<RepoDetails | null>(null);
     const [readme, setReadme] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
-    const [runningDeepAnalysis, setRunningDeepAnalysis] = useState(false);
+    const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
     const [commitView, setCommitView] = useState<"monthly" | "yearly">("monthly");
+
+    /** Newer results replace the page. A failed refresh keeps what is already shown. */
+    const loadDetails = useCallback(async (): Promise<RepoDetails> => {
+        const res = await fetch(`/api/repos/${owner}/${repo}/details`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.error) {
+            throw Object.assign(new Error(data.error || "We could not load this repository. Please try again."), { status: res.status });
+        }
+        setDetails(data);
+        return data;
+    }, [owner, repo]);
+
+    const { scanning, status: scanStatus, start: handleRunDeepAnalysis, follow } = useRepoScan(owner, repo, loadDetails);
 
     useEffect(() => {
         let mounted = true;
 
-        Promise.all([
-            fetch(`/api/repos/${owner}/${repo}/details`).then(async (res) => {
-                const data = await res.json();
-                return { ok: res.ok, data };
-            }),
-            fetch(`/api/repos/${owner}/${repo}/readme`).then(async (res) => {
-                const data = await res.json().catch(() => ({}));
-                return { ok: res.ok, data };
-            }),
-        ])
-            .then(([detailsRes, readmeRes]) => {
-                if (!mounted) return;
-
-                if (!detailsRes.ok || detailsRes.data?.error) {
-                    setDetails(null);
-                    setLoading(false);
-                    return;
-                }
-
-                setDetails(detailsRes.data);
-                setReadme(readmeRes.data?.readme || null);
-                setLoading(false);
+        loadDetails()
+            .then((loaded) => {
+                if (mounted && loaded.scan.running_scan_id) follow(loaded.scan.running_scan_id);
             })
-            .catch((err) => {
-                console.error(err);
-                if (!mounted) return;
-                setLoading(false);
+            .catch((error: unknown) => {
+                if (mounted) setLoadError({ status: (error as { status?: number }).status ?? 0, message: errorMessage(error) });
+            })
+            .finally(() => {
+                if (mounted) setLoading(false);
             });
+
+        fetch(`/api/repos/${owner}/${repo}/readme`)
+            .then((res) => res.json())
+            .then((data) => {
+                if (mounted) setReadme(data.readme || null);
+            })
+            .catch((error) => console.error(error));
 
         return () => {
             mounted = false;
         };
-    }, [owner, repo]);
-
-    const handleRunDeepAnalysis = async () => {
-        setRunningDeepAnalysis(true);
-        try {
-            const repoFullName = `${owner}/${repo}`;
-            const res = await fetch("/api/scan/enqueue", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ repoFullName }),
-            });
-
-            const data = await res.json();
-
-            if (!res.ok) {
-                alert(data.error || "Failed to start deep analysis");
-                return;
-            }
-
-            alert(data.message || "Deep analysis started successfully");
-        } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : "Failed to start deep analysis";
-            alert(message);
-        } finally {
-            setRunningDeepAnalysis(false);
-        }
-    };
+    }, [owner, repo, loadDetails, follow]);
 
     const getLanguageColor = (lang: string) => {
         const colors: Record<string, string> = {
@@ -218,10 +203,22 @@ export default function RepoDetailPage() {
                     <div className="inline-flex p-4 bg-red-50 dark:bg-red-900/10 rounded-full mb-6 text-red-600">
                         <AlertTriangle size={48} />
                     </div>
-                    <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">Repository Not Found</h1>
+                    <h1 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
+                        {loadError?.status === 404 ? "Repository Not Found" : "Could Not Load Repository"}
+                    </h1>
                     <p className="text-gray-500 dark:text-gray-400 mb-8 max-w-md mx-auto">
-                        The repository you&apos;re looking for doesn&apos;t exist or isn&apos;t available for analysis.
+                        {loadError?.status === 404
+                            ? "The repository you're looking for doesn't exist or isn't available for analysis."
+                            : loadError?.message}
                     </p>
+                    {loadError?.status !== 404 && (
+                        <button
+                            onClick={() => window.location.reload()}
+                            className="mb-6 px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition"
+                        >
+                            Try Again
+                        </button>
+                    )}
                     <Link href="/repos" className="text-emerald-500 font-bold hover:underline flex items-center justify-center gap-2">
                         <ArrowLeft size={16} /> Back to Repositories
                     </Link>
@@ -237,16 +234,19 @@ export default function RepoDetailPage() {
         has_readme: false,
     };
 
-    const overallScore = stats.overall_score ?? Math.max(1, 100 - (stats.bugs + stats.security_issues) * 5);
+    const { scanned } = details.scan;
+    const overallScore = scanned ? stats.overall_score ?? null : null;
+    /** Findings exist only after a scan. Zero would look like a clean result. */
+    const count = (value: number) => (scanned ? value : "–");
     const aiScores = details.aiAnalysis?.scores || {};
     const aiSections = details.aiAnalysis?.sections || {};
 
     const scoreTiles = [
-        { label: "Maintainability", value: aiScores.maintainability ?? 7 },
-        { label: "Security", value: aiScores.security ?? 7 },
-        { label: "Documentation", value: aiScores.documentation ?? 7 },
-        { label: "Scalability", value: aiScores.performance ?? 7 },
-        { label: "Code Quality", value: aiScores.testing ?? 7 },
+        { label: "Maintainability", value: aiScores.maintainability },
+        { label: "Security", value: aiScores.security },
+        { label: "Documentation", value: aiScores.documentation },
+        { label: "Scalability", value: aiScores.performance },
+        { label: "Code Quality", value: aiScores.testing },
     ];
 
     const monthlyCommitData = details?.commit_analytics?.monthly || [];
@@ -300,6 +300,13 @@ export default function RepoDetailPage() {
                                 className={`px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider transition ${isDeepView ? "bg-indigo-500 text-white" : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-indigo-500"}`}
                             >
                                 Deep Analysis
+                            </Link>
+                            <Link
+                                href={`/repos/${owner}/${repo}/readme`}
+                                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-black uppercase tracking-wider transition bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:text-emerald-500"
+                            >
+                                <FileText size={14} />
+                                Generate README
                             </Link>
                             {details.homepage && (
                                 <a href={details.homepage} target="_blank" rel="noopener noreferrer" className="p-2 bg-gray-100 dark:bg-gray-800 rounded-lg text-gray-500 hover:text-emerald-500 transition border border-transparent hover:border-emerald-500/20">
@@ -375,7 +382,7 @@ export default function RepoDetailPage() {
                                                 </div>
                                                 <span className="text-[10px] font-black uppercase tracking-widest text-emerald-500">Health</span>
                                             </div>
-                                            <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{overallScore}%</div>
+                                            <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{overallScore === null ? "–" : `${overallScore}%`}</div>
                                             <p className="text-xs text-gray-500 font-medium italic">Codebase stability score</p>
                                         </CardContent>
                                     </Card>
@@ -389,7 +396,7 @@ export default function RepoDetailPage() {
                                                     </div>
                                                     <span className="text-[10px] font-black uppercase tracking-widest text-red-500">Bugs</span>
                                                 </div>
-                                                <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{stats.bugs}</div>
+                                                <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{count(stats.bugs)}</div>
                                                 <p className="text-xs text-gray-500 font-medium italic">Detected bugs</p>
                                             </CardContent>
                                         </Card>
@@ -404,7 +411,7 @@ export default function RepoDetailPage() {
                                                     </div>
                                                     <span className="text-[10px] font-black uppercase tracking-widest text-indigo-500">Security</span>
                                                 </div>
-                                                <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{stats.security_issues}</div>
+                                                <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{count(stats.security_issues)}</div>
                                                 <p className="text-xs text-gray-500 font-medium italic">Potential vulnerabilities</p>
                                             </CardContent>
                                         </Card>
@@ -419,7 +426,7 @@ export default function RepoDetailPage() {
                                                     </div>
                                                     <span className="text-[10px] font-black uppercase tracking-widest text-amber-500">Smells</span>
                                                 </div>
-                                                <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{stats.code_smells}</div>
+                                                <div className="text-3xl font-black text-gray-900 dark:text-white mb-1">{count(stats.code_smells)}</div>
                                                 <p className="text-xs text-gray-500 font-medium italic">Maintainability concerns</p>
                                             </CardContent>
                                         </Card>
@@ -430,14 +437,18 @@ export default function RepoDetailPage() {
                                     <CardContent className="p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                                         <div>
                                             <h3 className="text-lg font-black italic tracking-tight">DEEP ANALYSIS</h3>
-                                            <p className="text-emerald-100 text-sm">Run a fresh scan for bugs, code smells, security and ESLint summary.</p>
+                                            <p className="text-emerald-100 text-sm">{scanStatus
+                                                || (details.scan.last_error && `Last scan failed: ${details.scan.last_error}`)
+                                                || (details.scan.scanned_at
+                                                    ? `Last scan: ${new Date(details.scan.scanned_at).toLocaleString()}. Run a new one to see your latest changes.`
+                                                    : "This repository is not scanned yet. Run a scan for bugs, code smells and security issues.")}</p>
                                         </div>
                                         <button
                                             onClick={handleRunDeepAnalysis}
-                                            disabled={runningDeepAnalysis}
+                                            disabled={scanning}
                                             className="px-5 py-2.5 bg-white text-emerald-700 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-emerald-50 transition shadow-xl disabled:opacity-70"
                                         >
-                                            {runningDeepAnalysis ? "Starting..." : "Run Deep Analysis"}
+                                            {scanning ? "Scanning..." : "Run Deep Analysis"}
                                         </button>
                                     </CardContent>
                                 </Card>
@@ -451,12 +462,12 @@ export default function RepoDetailPage() {
                                         <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
                                             <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3">
                                                 <div className="text-[10px] uppercase tracking-wider text-emerald-500 font-bold">Project Health</div>
-                                                <div className="text-2xl font-black text-gray-900 dark:text-white">{(overallScore / 10).toFixed(1)}/10</div>
+                                                <div className="text-2xl font-black text-gray-900 dark:text-white">{overallScore === null ? "–" : `${(overallScore / 10).toFixed(1)}/10`}</div>
                                             </div>
                                             {scoreTiles.map((item) => (
                                                 <div key={item.label} className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900/60 p-3">
                                                     <div className="text-[10px] uppercase tracking-wider text-gray-500 font-bold">{item.label}</div>
-                                                    <div className="text-xl font-black text-gray-900 dark:text-white">{Number(item.value).toFixed(1)}/10</div>
+                                                    <div className="text-xl font-black text-gray-900 dark:text-white">{typeof item.value === "number" ? `${item.value.toFixed(1)}/10` : "–"}</div>
                                                 </div>
                                             ))}
                                         </div>
@@ -712,8 +723,8 @@ export default function RepoDetailPage() {
                                         <ShieldCheck size={20} className="text-emerald-500" />
                                     </div>
                                     <div>
-                                        <p className="text-sm font-black text-gray-900 dark:text-white uppercase tracking-tight">{stats.security_issues > 0 ? "Needs Review" : "Code Safe"}</p>
-                                        <p className="text-[10px] text-gray-500 font-bold">{stats.security_issues} security issue(s) detected</p>
+                                        <p className="text-sm font-black text-gray-900 dark:text-white uppercase tracking-tight">{!scanned ? "Not Scanned" : stats.security_issues > 0 ? "Needs Review" : "No Issues Found"}</p>
+                                        <p className="text-[10px] text-gray-500 font-bold">{scanned ? `${stats.security_issues} security issue(s) detected` : "Run Deep Analysis to check this repository"}</p>
                                     </div>
                                 </div>
                             </CardContent>

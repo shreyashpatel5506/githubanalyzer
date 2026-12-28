@@ -15,3 +15,11 @@ export function appUrl(req: Request): string {
         return requestOrigin;
     }
 }
+
+/** A path inside this app to continue on after sign-in. Anything that could leave the app becomes /repos. */
+export function safeNextPath(candidate: string | null): string {
+    if (!candidate || !/^\/(?![/\\])/.test(candidate) || candidate.includes('://')) return '/repos';
+    // A doubled address, such as /https:example.com
+    if (/^\/https?(?::|%3a)/i.test(candidate)) return '/repos';
+    return candidate;
+}

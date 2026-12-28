@@ -24,7 +24,7 @@ const plans = [
     {
         key: "pro_plus",
         subtitle: "For teams and power users",
-        features: ["Everything unlimited", "Deep analysis priority", "Auto PR publishing", "Premium support"],
+        features: ["Everything unlimited", "Largest repository scans", "Auto PR publishing", "Premium support"],
     },
 ] as const;
 

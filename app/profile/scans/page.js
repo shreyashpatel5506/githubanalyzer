@@ -46,9 +46,6 @@ function ScanResultsContent() {
             }
         }
     }, [isLoaded, isSignedIn, user === null || user === void 0 ? void 0 : user.userId]);
-    useEffect(() => {
-        fetchScans();
-    }, [page, guestToken]);
     const fetchScans = async () => {
         var _a;
         setLoading(true);
@@ -85,6 +82,9 @@ function ScanResultsContent() {
             setLoading(false);
         }
     };
+    useEffect(() => {
+        fetchScans();
+    }, [page, guestToken]);
     const handleViewDetails = async (scan) => {
         setLoading(true);
         try {
