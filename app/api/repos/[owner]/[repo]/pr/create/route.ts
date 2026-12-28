@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
-import { checkAndIncrementLimit, errorStatus, hasFeatureAccess } from '@/app/lib/billing';
+import { PlanLimitError, checkAndIncrementLimit, errorStatus, hasFeatureAccess } from '@/app/lib/billing';
 import { resolveUserPlan } from '@/app/lib/entitlements';
 import { getSessionUser } from '@/app/lib/auth-server';
 import { getOctokitForCurrentUser } from '@/app/lib/github-server';
 import { createReadmePullRequest } from '@/app/lib/delivery/githubAutomation';
+import { httpStatus } from '@/app/lib/errors';
 import { runAI } from '@/app/lib/ai-client';
 
 type IssuePayload = {
@@ -136,9 +137,13 @@ ${input.baseFileContent}
 `;
 
     try {
-        const aiResponse = await runAI(prompt);
+        const aiResponse = await runAI(prompt, { complete: true });
         if (aiResponse && aiResponse.trim().length > 0) {
             const code = aiResponse.trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```$/, '$1');
+            // The smallest safe change never removes most of a file, so part of it is missing.
+            if (code.length < input.baseFileContent.trim().length * 0.6) {
+                throw new Error('The answer does not contain the whole file');
+            }
             return input.baseFileContent.endsWith('\n') ? `${code.trimEnd()}\n` : code;
         }
     } catch (error) {
@@ -239,6 +244,17 @@ export async function POST(
             );
         }
 
+        if (fixType === 'readme' && !(typeof content === 'string' && content.trim())) {
+            return NextResponse.json({ error: 'Generate a README first.' }, { status: 400 });
+        }
+
+        const github = await getOctokitForCurrentUser();
+        if (!github.ok || !github.octokit) {
+            // Not 403: that status opens the upgrade dialog.
+            return NextResponse.json({ error: 'Please sign in with GitHub again to create a pull request.' }, { status: 401 });
+        }
+        const octokit = github.octokit;
+
         await checkAndIncrementLimit(userId, plan, 'pr_suggestion', supabase);
 
         // Generate PR suggestion data
@@ -286,16 +302,6 @@ export async function POST(
             .single();
 
         if (fixType !== 'readme') {
-            const github = await getOctokitForCurrentUser();
-            if (!github.ok || !github.octokit) {
-                return NextResponse.json({
-                    success: true,
-                    pr_url: null,
-                    message: 'GitHub OAuth required to publish the pull request automatically.',
-                });
-            }
-
-            const octokit = github.octokit;
             const repoInfo = await octokit.rest.repos.get({ owner, repo });
             baseBranch = repoInfo.data.default_branch;
             const baseFileContent = await getFileTextAtBranch(octokit, owner, repo, filePath, baseBranch);
@@ -389,86 +395,37 @@ export async function POST(
             });
         }
 
-        const github = await getOctokitForCurrentUser();
-        const githubToken = github.ok ? github.token : null;
+        const { prUrl } = await createReadmePullRequest({
+            octokit,
+            owner,
+            repo,
+            readmeContent: diffPatch,
+            title: summary,
+            body: `Automated README update from ClarityCode.\n\n### Summary\n${summary}`,
+            branchPrefix: 'claritycode/readme',
+        });
 
-        if (!githubToken || !github.ok || !github.octokit) {
-            return NextResponse.json({
-                success: true,
-                pr_url: null,
-                message: 'Draft created. Connect GitHub to publish the pull request automatically.'
-            });
-        }
+        await supabase
+            .from('pull_request_suggestions')
+            .update({ status: 'published', github_pr_url: prUrl })
+            .eq('id', pr?.id);
 
-        const octokit = github.octokit;
-
-        try {
-            let prUrl = '';
-            if (fixType === 'readme') {
-                const readmePR = await createReadmePullRequest({
-                    octokit,
-                    owner,
-                    repo,
-                    readmeContent: diffPatch,
-                    title: summary,
-                    body: `Automated README update from ClarityCode.\n\n### Summary\n${summary}`,
-                    branchPrefix: 'claritycode/readme',
-                });
-                prUrl = readmePR.prUrl;
-            } else {
-                prUrl = null as unknown as string;
-            }
-
-            await supabase
-                .from('pull_request_suggestions')
-                .update({ status: 'published', github_pr_url: prUrl })
-                .eq('id', pr?.id);
-
-            return NextResponse.json({
-                success: true,
-                pr_url: prUrl,
-                message: 'Pull Request created successfully on GitHub!',
-            });
-        } catch (ghError: unknown) {
-            console.error('[GITHUB PR ERROR]:', ghError);
-
-            // If a PR already exists for this branch, return it instead of failing.
-            try {
-                const existing = await octokit.rest.pulls.list({
-                    owner,
-                    repo,
-                    state: 'open',
-                    head: `${owner}:${branchName}`,
-                    per_page: 10,
-                });
-
-                const existingPr = existing.data[0];
-                if (existingPr) {
-                    await supabase
-                        .from('pull_request_suggestions')
-                        .update({ status: 'published', github_pr_url: existingPr.html_url })
-                        .eq('id', pr?.id);
-
-                    return NextResponse.json({
-                        success: true,
-                        pr_url: existingPr.html_url,
-                        message: 'Pull Request already existed; returning the existing PR.',
-                    });
-                }
-            } catch {
-                // ignore secondary lookup failure
-            }
-
-            const ghErrorMessage = ghError instanceof Error ? ghError.message : 'Unknown GitHub error';
-            return NextResponse.json({
-                success: true,
-                pr_url: null,
-                message: `Draft created, but GitHub PR failed: ${ghErrorMessage}`,
-            });
-        }
+        return NextResponse.json({
+            success: true,
+            pr_url: prUrl,
+            message: 'Pull Request created successfully on GitHub!',
+        });
     } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('PR creation error:', error);
-        return NextResponse.json({ error: message }, { status: errorStatus(error) });
+        if (error instanceof PlanLimitError) {
+            return NextResponse.json({ error: error.message }, { status: errorStatus(error) });
+        }
+        const status = httpStatus(error);
+        const reason = status === 401
+            ? 'Please sign in with GitHub again to create a pull request.'
+            : status === 403 || status === 404
+                ? 'GitHub did not allow this. You need write access to the repository.'
+                : 'The pull request could not be created. Please try again.';
+        return NextResponse.json({ error: reason }, { status: status === 401 ? 401 : 502 });
     }
 }

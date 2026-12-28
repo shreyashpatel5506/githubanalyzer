@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { ensureProfile } from '@/app/lib/profile-server';
 import { LEGACY_COOKIES, SESSION_COOKIE, sessionCookieOptions, signSession } from '@/app/lib/session-token';
+import { safeNextPath } from '@/app/lib/app-url';
+import { encryptToken } from '@/app/lib/token-crypto';
 import { createAdminClient } from '@/app/lib/supabase';
 
 function appUrl(reqUrl: string): string {
@@ -34,13 +36,6 @@ function appUrl(reqUrl: string): string {
   } catch {
     return requestOrigin;
   }
-}
-
-function safeNextPath(candidate: string | null): string {
-  if (!candidate || !candidate.startsWith('/')) return '/repos';
-  if (candidate.startsWith('//')) return '/repos';
-  if (candidate.includes('://') || candidate.toLowerCase().includes('http')) return '/repos';
-  return candidate;
 }
 
 export async function GET(req: Request) {
@@ -96,7 +91,7 @@ export async function GET(req: Request) {
             user_id: user.id,
             github_user_id: String(githubUserId),
             username: githubUsername,
-            access_token: providerToken,
+            access_token: encryptToken(providerToken),
             scope: 'read:user user:email repo',
             created_at: new Date().toISOString(),
           },

@@ -1,3 +1,5 @@
+import { isInterpolatedSql } from './textRules';
+
 export interface DatabaseFinding {
   id: string;
   severity: 'low' | 'medium' | 'high' | 'critical';
@@ -197,7 +199,7 @@ export function analyzeDatabaseArtifacts(files: Array<{ path: string; content: s
     for (const q of queryLines) {
       const lower = q.text.toLowerCase();
 
-      if (lower.includes('select *')) {
+      if (/\bselect\s+\*\s+from\b/.test(lower)) {
         findings.push({
           id: 'DB_SELECT_STAR',
           severity: 'medium',
@@ -210,7 +212,7 @@ export function analyzeDatabaseArtifacts(files: Array<{ path: string; content: s
         });
       }
 
-      if (lower.includes(' where ') && !lower.includes(' limit ') && lower.includes('order by')) {
+      if (/\bselect\b.+\bfrom\b/.test(lower) && lower.includes(' where ') && !lower.includes(' limit ') && lower.includes('order by')) {
         findings.push({
           id: 'DB_ORDER_WITHOUT_LIMIT',
           severity: 'low',
@@ -223,7 +225,8 @@ export function analyzeDatabaseArtifacts(files: Array<{ path: string; content: s
         });
       }
 
-      if ((lower.includes('select ') || lower.includes('update ') || lower.includes('delete ')) && q.text.includes('${')) {
+      // JavaScript files are checked by SQL_INJECTION_RISK, which reads the whole query.
+      if (file.path.toLowerCase().endsWith('.sql') && isInterpolatedSql(q.text)) {
         findings.push({
           id: 'DB_DYNAMIC_SQL_INTERPOLATION',
           severity: 'high',

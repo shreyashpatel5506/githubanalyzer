@@ -6,6 +6,9 @@ import { useParams } from "next/navigation";
 import { Bug, ExternalLink, GitPullRequest, ScanSearch, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import UpgradeModal from "@/app/components/UpgradeModal";
+import EmptyFindings from "@/app/components/EmptyFindings";
+import { useRepoScan } from "@/app/lib/use-repo-scan";
+import { errorMessage } from "@/app/lib/errors";
 
 interface BugReport {
     id: string;
@@ -23,11 +26,11 @@ export default function BugsPage() {
 
     const [bugs, setBugs] = useState<BugReport[]>([]);
     const [loading, setLoading] = useState(true);
-    const [scanning, setScanning] = useState(false);
     const [filter, setFilter] = useState("all");
     const [generatingPR, setGeneratingPR] = useState(false);
     const [showUpgrade, setShowUpgrade] = useState(false);
-    const [scanStatus, setScanStatus] = useState<string | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [scannedAt, setScannedAt] = useState<string | null>(null);
     const [scannedBranch, setScannedBranch] = useState<string>('main');
 
     const buildGitHubFileUrl = (fileName: string, line: number) => {
@@ -36,69 +39,27 @@ export default function BugsPage() {
     };
 
     const loadBugs = useCallback(async () => {
-        const res = await fetch(`/api/repos/${owner}/${repo}/bugs`);
-        const status = res.status;
-        const data = await res.json();
-        if (status === 403) setShowUpgrade(true);
-        setBugs(data.bugs || []);
-        setScannedBranch(data.scannedBranch || 'main');
-        return data.bugs || [];
+        try {
+            const res = await fetch(`/api/repos/${owner}/${repo}/bugs`);
+            const data = await res.json();
+            if (res.status === 403) setShowUpgrade(true);
+            if (!res.ok) throw new Error(data.error || "We could not load the results. Please try again.");
+            setBugs(data.bugs || []);
+            setScannedBranch(data.scannedBranch || 'main');
+            setScannedAt(data.scannedAt || null);
+            setLoadError(null);
+        } catch (err: unknown) {
+            setLoadError(errorMessage(err, "We could not load the results. Please try again."));
+        } finally {
+            setLoading(false);
+        }
     }, [owner, repo]);
 
     useEffect(() => {
-        loadBugs()
-            .catch((err) => console.error(err))
-            .finally(() => setLoading(false));
+        void loadBugs();
     }, [loadBugs]);
 
-    const handleRunScan = async () => {
-        setScanning(true);
-        setScanStatus("Starting scan...");
-        try {
-            const res = await fetch("/api/scan/enqueue", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ repoFullName: `${owner}/${repo}` }),
-            });
-            const data = await res.json();
-            if (!res.ok) {
-                setScanStatus(data.error || "Failed to start scan");
-                setScanning(false);
-                return;
-            }
-            const scanId = data.scanId;
-            setScanStatus("Scanning repository files...");
-            // Poll until complete
-            let attempts = 0;
-            const poll = async () => {
-                attempts++;
-                // One failed check must not leave the page stuck on "Scanning".
-                const statusData = await fetch(`/api/scan/history?scanId=${scanId}`)
-                    .then((statusRes) => statusRes.json())
-                    .catch(() => null);
-                const scan = statusData?.scans?.[0];
-                if (scan?.status === 'completed') {
-                    setScanStatus("Scan complete! Loading results...");
-                    await loadBugs().catch((err) => console.error(err));
-                    setScanning(false);
-                    setScanStatus(null);
-                } else if (scan?.status === 'failed') {
-                    setScanStatus("Scan failed. Showing any previous results.");
-                    setScanning(false);
-                } else if (attempts < 30) {
-                    setScanStatus(`Analyzing code... (${attempts * 5}s)`);
-                    setTimeout(poll, 5000);
-                } else {
-                    setScanStatus("Scan is taking too long. Please refresh to check results.");
-                    setScanning(false);
-                }
-            };
-            setTimeout(poll, 5000);
-        } catch (err: unknown) {
-            setScanStatus(err instanceof Error ? err.message : "Failed to run scan");
-            setScanning(false);
-        }
-    };
+    const { scanning, status: scanStatus, start: handleRunScan } = useRepoScan(owner, repo, loadBugs);
 
     const handleGeneratePR = async (bug: BugReport) => {
         setGeneratingPR(true);
@@ -157,10 +118,10 @@ export default function BugsPage() {
                         <div>
                             <div className="flex items-center gap-3 mb-2">
                                 <h1 className="text-4xl font-bold text-gray-900 dark:text-white">Bug Detection Report</h1>
-                                <span className="bg-purple-500/20 text-purple-300 px-3 py-1 rounded-full text-sm font-semibold">PRO</span>
+                                <span className="bg-purple-500/20 text-purple-700 dark:text-purple-300 px-3 py-1 rounded-full text-sm font-semibold">PRO</span>
                             </div>
                             <p className="text-gray-500 dark:text-gray-400">
-                                {scanStatus ?? `Detected ${bugs.length} bug finding(s)`}
+                                {scanStatus ?? (scannedAt ? `Detected ${bugs.length} bug finding(s)` : loading ? "Loading results..." : "No scan results yet")}
                             </p>
                         </div>
                         <div className="flex gap-3">
@@ -202,7 +163,7 @@ export default function BugsPage() {
                                 : "bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-red-400"
                                 }`}
                         >
-                            <div className="text-2xl font-bold text-red-300">{severityCount.high}</div>
+                            <div className="text-2xl font-bold text-red-700 dark:text-red-300">{severityCount.high}</div>
                             <div className="text-sm text-gray-500 dark:text-gray-400">High Severity</div>
                         </button>
                         <button
@@ -212,7 +173,7 @@ export default function BugsPage() {
                                 : "bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-yellow-400"
                                 }`}
                         >
-                            <div className="text-2xl font-bold text-yellow-300">{severityCount.medium}</div>
+                            <div className="text-2xl font-bold text-yellow-700 dark:text-yellow-300">{severityCount.medium}</div>
                             <div className="text-sm text-gray-500 dark:text-gray-400">Medium Severity</div>
                         </button>
                         <button
@@ -222,7 +183,7 @@ export default function BugsPage() {
                                 : "bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-blue-400"
                                 }`}
                         >
-                            <div className="text-2xl font-bold text-blue-300">{severityCount.low}</div>
+                            <div className="text-2xl font-bold text-blue-700 dark:text-blue-300">{severityCount.low}</div>
                             <div className="text-sm text-gray-500 dark:text-gray-400">Low Severity</div>
                         </button>
                     </div>
@@ -239,19 +200,7 @@ export default function BugsPage() {
                     ) : filteredBugs.length === 0 ? (
                         <div className="text-center py-20 rounded-2xl border border-gray-200 bg-white dark:bg-gray-800/60 dark:border-gray-700">
                             {bugs.length === 0 ? (
-                                <>
-                                    <ScanSearch size={56} className="mx-auto mb-4 text-gray-400" />
-                                    <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">No Scan Results Yet</h2>
-                                    <p className="text-gray-500 dark:text-gray-400 mb-6">Run a scan to detect bugs in your repository code.</p>
-                                    <button
-                                        onClick={handleRunScan}
-                                        disabled={scanning}
-                                        className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3 rounded-xl font-bold transition-all shadow-lg shadow-emerald-600/20"
-                                    >
-                                        <ScanSearch size={20} />
-                                        Scan Now
-                                    </button>
-                                </>
+                                <EmptyFindings what="bugs" error={loadError} scannedAt={scannedAt} onScan={handleRunScan} onRetry={loadBugs} />
                             ) : (
                                 <>
                                     <div className="text-6xl mb-4">🎉</div>
@@ -281,7 +230,7 @@ export default function BugsPage() {
                                                 <span className="ml-3">Line {bug.line}</span>
                                             </div>
                                             <div className="mt-3 bg-green-500/10 border-l-4 border-green-500 p-3 rounded">
-                                                <div className="text-sm font-semibold text-green-300 mb-1">Suggested fix</div>
+                                                <div className="text-sm font-semibold text-green-700 dark:text-green-300 mb-1">Suggested fix</div>
                                                 <div className="text-sm text-gray-700 dark:text-gray-200">{bug.suggestedFix}</div>
                                             </div>
                                         </div>

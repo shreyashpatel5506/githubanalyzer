@@ -40,7 +40,7 @@ export async function GET(
         const stored = findingsFromSnapshot(scan.metrics, 'bugs');
         const bugs = rows.length > 0 ? addDetails(rows.map(normalizeBugRow), stored) : stored;
 
-        return NextResponse.json({ bugs: sortBySeverity(bugs), scannedBranch: scan.branch });
+        return NextResponse.json({ bugs: sortBySeverity(bugs), scannedBranch: scan.branch, scannedAt: scan.scannedAt });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Bugs fetch error:', error);

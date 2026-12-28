@@ -38,7 +38,9 @@ export async function callGroqWithRetry(prompt: string, model = GROQ_MODEL) {
                 messages: [{ role: "user", content: prompt }],
                 model: model,
             });
-            return completion.choices[0]?.message?.content || "";
+            const content = completion.choices[0]?.message?.content;
+            if (!content) throw new Error("Empty Groq response");
+            return content;
         } catch (error: unknown) {
             console.error(`❌ Groq Error (Key Index ${currentKeyIndex}):`, errorMessage(error));
 

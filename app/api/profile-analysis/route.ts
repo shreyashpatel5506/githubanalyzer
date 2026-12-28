@@ -1,18 +1,31 @@
 import { NextResponse } from "next/server";
 import { callGroqWithRetry } from "@/app/lib/ai/groq";
 import { runAI } from "@/app/lib/ai-client";
+import { getSessionUser } from "@/app/lib/auth-server";
+import { allowProfileReview } from "@/app/lib/billing";
 import { extractScore, extractSection } from "@/app/lib/ai-findings";
 
 export async function POST(req: Request) {
     try {
         const { profile, repos, pullRequests, recentActivity } = await req.json();
 
-        if (!profile || !repos) {
+        if (!profile || !Array.isArray(repos)) {
             return NextResponse.json(
                 { error: "Invalid profile data" },
                 { status: 400 }
             );
         }
+
+        const user = await getSessionUser();
+        const address = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "unknown";
+        if (!await allowProfileReview(user ? `user:${user.userId}` : `ip:${address}`, Boolean(user))) {
+            return NextResponse.json(
+                { error: "You have reached this month's limit for AI profile reviews." },
+                { status: 429 }
+            );
+        }
+        // The browser sends these values, so keep each one short.
+        const text = (value: unknown) => String(value ?? "").slice(0, 300);
 
         /* ------------------ PROMPT ------------------ */
 
@@ -62,25 +75,25 @@ Week-by-week plan with exact GitHub actions.
 ---
 
 GitHub Profile Data:
-Username: ${profile.username}
-Followers: ${profile.followers}
-Following: ${profile.following}
-Public Repos: ${profile.publicRepos}
+Username: ${text(profile.username)}
+Followers: ${text(profile.followers)}
+Following: ${text(profile.following)}
+Public Repos: ${text(profile.publicRepos)}
 
 Pull Requests:
-Open: ${pullRequests?.open || 0}
-Merged: ${pullRequests?.merged || 0}
+Open: ${text(pullRequests?.open || 0)}
+Merged: ${text(pullRequests?.merged || 0)}
 
 Recent Activity:
-Commits: ${recentActivity?.commits || 0}
-Active Repos: ${recentActivity?.activeRepositories || 0}
+Commits: ${text(recentActivity?.commits || 0)}
+Active Repos: ${text(recentActivity?.activeRepositories || 0)}
 
 Repositories Summary:
 ${repos
                 .slice(0, 10)
                 .map(
                     (r: { name: string; stars: number; forks: number; description?: string | null }) =>
-                        `- ${r.name}: ⭐ ${r.stars}, 🍴 ${r.forks}, ${r.description || "No description"
+                        `- ${text(r.name)}: ⭐ ${text(r.stars)}, 🍴 ${text(r.forks)}, ${text(r.description) || "No description"
                         }`
                 )
                 .join("\n")}

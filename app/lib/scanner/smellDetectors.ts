@@ -1,5 +1,6 @@
 import ts from 'typescript';
 import { SCAN_CONFIG } from './scanConfig';
+import { detectTextSmells, isHardcodedSecret, isInterpolatedSql } from './textRules';
 
 export interface Smell {
   id: string;
@@ -67,9 +68,9 @@ function normalizeForDuplicateCheck(text: string): string {
 function getLanguage(filePath: string): string {
   const lower = filePath.toLowerCase();
   if (lower.endsWith('.tsx')) return 'tsx';
-  if (lower.endsWith('.ts')) return 'typescript';
+  if (/\.[cm]?ts$/.test(lower)) return 'typescript';
   if (lower.endsWith('.jsx')) return 'jsx';
-  if (lower.endsWith('.js')) return 'javascript';
+  if (/\.[cm]?js$/.test(lower)) return 'javascript';
   if (lower.endsWith('.json')) return 'json';
   if (lower.endsWith('.yml') || lower.endsWith('.yaml')) return 'yaml';
   if (lower.endsWith('.sql')) return 'sql';
@@ -181,6 +182,46 @@ function analyzeMetrics(content: string, lines: string[], sourceFile: ts.SourceF
   };
 }
 
+/** Imports, variables and functions that nothing outside this file can use. */
+function findDeclarations(sourceFile: ts.SourceFile): Array<{ name: string; node: ts.Node }> {
+  if (sourceFile.fileName.endsWith('.d.ts')) return [];
+  const isModule = ts.isExternalModule(sourceFile);
+  const found: Array<{ name: string; node: ts.Node }> = [];
+  const add = (name: ts.Identifier) => {
+    // The JSX transform may need React without naming it.
+    if (!name.text.startsWith('_') && name.text !== 'React') found.push({ name: name.text, node: name });
+  };
+  const exported = (node: ts.Node) =>
+    ts.canHaveModifiers(node) && !!ts.getModifiers(node)?.some((modifier) =>
+      modifier.kind === ts.SyntaxKind.ExportKeyword || modifier.kind === ts.SyntaxKind.DeclareKeyword);
+
+  const visit = (node: ts.Node, local: boolean) => {
+    if (ts.isImportClause(node) && node.name) add(node.name);
+    if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node)) add(node.name);
+    // Top-level names of a plain script are global, so other files may use them.
+    if (local || isModule) {
+      if (ts.isVariableStatement(node) && !exported(node)) {
+        for (const { name } of node.declarationList.declarations) if (ts.isIdentifier(name)) add(name);
+      }
+      if (ts.isFunctionDeclaration(node) && node.name && node.body && !exported(node)) add(node.name);
+    }
+    const inner = local || ts.isFunctionLike(node);
+    ts.forEachChild(node, (child) => visit(child, inner));
+  };
+  visit(sourceFile, false);
+  return found;
+}
+
+/** The whole promise chain a call belongs to, for example a().then(b).catch(c). */
+function promiseChain(node: ts.Node): ts.Node {
+  let chain = node;
+  while (chain.parent && (
+    (ts.isPropertyAccessExpression(chain.parent) && chain.parent.expression === chain) ||
+    (ts.isCallExpression(chain.parent) && chain.parent.expression === chain)
+  )) chain = chain.parent;
+  return chain;
+}
+
 const maintainabilityRules: Rule[] = [
   ({ metrics, sourceFile }) => {
     const findings: Smell[] = [];
@@ -271,11 +312,6 @@ const maintainabilityRules: Rule[] = [
         });
       }
 
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-        const name = node.name.text;
-        identifierUsage.set(name, (identifierUsage.get(name) || 0) + 1);
-      }
-
       if (ts.isIdentifier(node)) {
         identifierUsage.set(node.text, (identifierUsage.get(node.text) || 0) + 1);
       }
@@ -300,18 +336,17 @@ const maintainabilityRules: Rule[] = [
       }
     }
 
-    for (const [name, count] of identifierUsage.entries()) {
-      if (count === 1 && !name.startsWith('_')) {
-        findings.push({
-          id: 'POSSIBLE_DEAD_CODE',
-          severity: 'low',
-          category: 'maintainability',
-          lineStart: 1,
-          message: `Identifier '${name}' appears to be declared but not reused.`,
-          confidence: 0.5,
-          suggestedFix: 'Remove unused declarations or wire them into the intended code path.',
-        });
-      }
+    for (const { name, node } of findDeclarations(sourceFile)) {
+      if (identifierUsage.get(name) !== 1) continue;
+      findings.push({
+        id: 'POSSIBLE_DEAD_CODE',
+        severity: 'low',
+        category: 'maintainability',
+        lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
+        message: `'${name}' is declared but never used in this file.`,
+        confidence: 0.8,
+        suggestedFix: 'Remove the unused declaration, or use it where it was intended.',
+      });
     }
 
     return findings;
@@ -338,7 +373,8 @@ const reliabilityRules: Rule[] = [
 
       if (ts.isAwaitExpression(node)) {
         let parent = node.parent;
-        while (parent) {
+        // A function inside the loop runs on its own, so the loop does not wait for it here.
+        while (parent && !ts.isFunctionLike(parent)) {
           if (ts.isForStatement(parent) || ts.isForOfStatement(parent) || ts.isForInStatement(parent) || ts.isWhileStatement(parent)) {
             findings.push({
               id: 'AWAIT_IN_LOOP',
@@ -357,9 +393,11 @@ const reliabilityRules: Rule[] = [
 
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
         const memberName = node.expression.name.text;
-        if (memberName === 'then') {
-          const fullCall = getNodeText(node.parent, sourceFile);
-          if (!fullCall.includes('.catch(')) {
+        if (memberName === 'then' && node.arguments.length < 2) {
+          const chain = promiseChain(node);
+          // A returned or awaited promise is handled by its caller.
+          const isStatement = ts.isExpressionStatement(chain.parent) || ts.isVoidExpression(chain.parent);
+          if (isStatement && !/\.catch\s*\(/.test(getNodeText(chain, sourceFile))) {
             findings.push({
               id: 'PROMISE_WITHOUT_CATCH',
               severity: 'high',
@@ -373,7 +411,8 @@ const reliabilityRules: Rule[] = [
         }
       }
 
-      if (ts.isElementAccessExpression(node) && ts.isNumericLiteral(node.argumentExpression) && node.argumentExpression.text === '0') {
+      if (ts.isElementAccessExpression(node) && ts.isNumericLiteral(node.argumentExpression) && node.argumentExpression.text === '0' &&
+        !ts.isPropertyAccessChain(node.parent) && ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) {
         findings.push({
           id: 'UNGUARDED_ARRAY_ACCESS',
           severity: 'low',
@@ -411,17 +450,19 @@ const securityRules: Rule[] = [
           });
         }
 
-        if (ts.isIdentifier(node.expression) && node.expression.text === 'Function') {
-          findings.push({
-            id: 'NEW_FUNCTION_USAGE',
-            severity: 'critical',
-            category: 'security',
-            lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
-            message: 'Function constructor behaves like eval and is unsafe.',
-            confidence: 0.97,
-            suggestedFix: 'Avoid dynamic code generation and use explicit function maps.',
-          });
-        }
+      }
+
+      if ((ts.isCallExpression(node) || ts.isNewExpression(node)) &&
+        ts.isIdentifier(node.expression) && node.expression.text === 'Function') {
+        findings.push({
+          id: 'NEW_FUNCTION_USAGE',
+          severity: 'critical',
+          category: 'security',
+          lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
+          message: 'Function constructor behaves like eval and is unsafe.',
+          confidence: 0.97,
+          suggestedFix: 'Avoid dynamic code generation and use explicit function maps.',
+        });
       }
 
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
@@ -438,16 +479,9 @@ const securityRules: Rule[] = [
         }
       }
 
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-        const nameLower = node.name.text.toLowerCase();
-        const looksSensitive =
-          nameLower.includes('password') ||
-          nameLower.includes('secret') ||
-          nameLower.includes('token') ||
-          nameLower.includes('apikey') ||
-          nameLower.includes('api_key');
-
-        if (looksSensitive && ts.isStringLiteralLike(node.initializer)) {
+      if ((ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) &&
+        (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.initializer) {
+        if (ts.isStringLiteralLike(node.initializer) && isHardcodedSecret(node.name.text, node.initializer.text)) {
           findings.push({
             id: 'HARDCODED_SECRET',
             severity: 'critical',
@@ -460,15 +494,9 @@ const securityRules: Rule[] = [
         }
       }
 
-      if (ts.isTemplateExpression(node)) {
-        const headLower = node.head.text.toLowerCase();
-        const looksSql =
-          headLower.includes('select ') ||
-          headLower.includes('insert ') ||
-          headLower.includes('update ') ||
-          headLower.includes('delete ');
-
-        if (looksSql && node.templateSpans.length > 0) {
+      // sql`...` tags send the values as parameters.
+      if (ts.isTemplateExpression(node) && !ts.isTaggedTemplateExpression(node.parent)) {
+        if (isInterpolatedSql(getNodeText(node, sourceFile).slice(1, -1))) {
           findings.push({
             id: 'SQL_INJECTION_RISK',
             severity: 'high',
@@ -487,6 +515,9 @@ const securityRules: Rule[] = [
     visit(sourceFile);
     return findings;
   },
+];
+
+const configRules: Rule[] = [
   ({ language, lines }) => {
     if (language !== 'json' && language !== 'yaml') return [];
     const findings: Smell[] = [];
@@ -565,11 +596,10 @@ export function detectSmells(content: string, filePath: string): AnalysisResult 
     language,
   };
 
-  const smells = [
-    ...runRules(maintainabilityRules, context),
-    ...(isCodeLanguage(language) ? runRules(reliabilityRules, context) : []),
-    ...runRules(securityRules, context),
-  ];
+  // The first two groups read JavaScript syntax. Other files get text rules instead.
+  const smells = isCodeLanguage(language)
+    ? [...runRules(maintainabilityRules, context), ...runRules(reliabilityRules, context), ...runRules(securityRules, context)]
+    : [...runRules(configRules, context), ...detectTextSmells(filePath, lines)];
 
   const order: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
   smells.sort((a, b) => {

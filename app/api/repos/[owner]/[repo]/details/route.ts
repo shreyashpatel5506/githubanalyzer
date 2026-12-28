@@ -3,6 +3,9 @@ import { createAdminClient } from '@/app/lib/supabase';
 import { getOctokitForCurrentUser } from '@/app/lib/github-server';
 import { getSessionUser } from '@/app/lib/auth-server';
 import { errorMessage, httpStatus } from '@/app/lib/errors';
+import { healthScore as scoreHealth } from '@/app/lib/repo-analysis';
+import { STALE_SCAN_MS } from '@/app/lib/scan-status';
+import { countPullRequests } from '@/app/lib/delivery/pullRequestCounts';
 import { getCommitAnalytics } from '@/app/lib/delivery/commitAnalytics';
 
 export async function GET(
@@ -33,7 +36,10 @@ export async function GET(
             octokit.rest.repos.getReadme({ owner, repo }).catch(() => null),
         ]);
 
-        const commitAnalytics = await getCommitAnalytics(octokit, owner, repo);
+        const [commitAnalytics, pullRequestCounts] = await Promise.all([
+            getCommitAnalytics(octokit, owner, repo),
+            countPullRequests(octokit, owner, repo, pullsResponse.data),
+        ]);
 
         const ghRepo = repoResponse.data;
 
@@ -85,7 +91,10 @@ export async function GET(
             }
         }
 
-        let scan: { id: string; status: string } | null = null;
+        type Scan = { id: string; status: string; created_at: string; completed_at: string | null; error_message: string | null };
+        /** Results come from the newest completed scan. A newer scan can still be running, or have failed. */
+        let scan: Scan | null = null;
+        let newestScan: Scan | null = null;
         if (repositoryRow?.id) {
             const { data: foundScans } = await supabase
                 .from('repo_scans')
@@ -94,7 +103,8 @@ export async function GET(
                 .eq('requested_by_user_id', userId)
                 .order('created_at', { ascending: false })
                 .limit(20);
-            scan = (foundScans || []).find((s) => s.status === 'completed') || (foundScans || [])[0] || null;
+            newestScan = foundScans?.[0] || null;
+            scan = (foundScans || []).find((s) => s.status === 'completed') || null;
         }
 
         const scanIds = scan ? [scan.id] : [];
@@ -107,7 +117,7 @@ export async function GET(
 
         const { data: snapshot } = await supabase
             .from('scan_snapshots')
-            .select('metrics')
+            .select('metrics, file_tree')
             .in('repo_scan_id', scanIds)
             .order('created_at', { ascending: false })
             .limit(1)
@@ -133,10 +143,11 @@ export async function GET(
 
         const weeklyCommits = commitAnalytics.weekly;
 
-        const healthScore = Math.max(
-            1,
-            100 - (bugsTotal * 8 + securityTotal * 12 + smellsTotal * 3)
-        );
+        const healthScore = scan
+            ? scoreHealth({ bugs: bugsTotal, security: securityTotal, smells: smellsTotal }, Number(snapshot?.file_tree?.filesAnalyzed) || 0)
+            : null;
+        const isRunning = newestScan !== null && ['pending', 'processing'].includes(newestScan.status)
+            && Date.now() - new Date(newestScan.created_at).getTime() < STALE_SCAN_MS;
 
         return NextResponse.json({
             id: repositoryRow?.id || `gh-${ghRepo.id}`,
@@ -163,6 +174,12 @@ export async function GET(
                 has_discussions: ghRepo.has_discussions,
                 license: ghRepo.license?.name || null,
             },
+            scan: {
+                scanned: scan !== null,
+                scanned_at: scan?.completed_at || scan?.created_at || null,
+                running_scan_id: isRunning ? newestScan?.id : null,
+                last_error: newestScan?.status === 'failed' ? newestScan.error_message || 'The last scan failed.' : null,
+            },
             stats: {
                 code_smells: smellsTotal,
                 bugs: bugsTotal,
@@ -188,11 +205,7 @@ export async function GET(
                 updated_at: issue.updated_at,
                 user: issue.user?.login || 'unknown',
             })),
-            pull_requests: {
-                open: pullRequests.filter((p) => p.state === 'open').length,
-                closed: pullRequests.filter((p) => p.state === 'closed').length,
-                merged: pullRequests.filter((p) => Boolean(p.merged_at)).length,
-            },
+            pull_requests: pullRequestCounts,
             pull_request_list: pullRequests.slice(0, 10).map((pr) => ({
                 id: pr.id,
                 number: pr.number,
@@ -204,14 +217,14 @@ export async function GET(
                 user: pr.user?.login || 'unknown',
             })),
             aiAnalysis: {
-                summary: snapshot?.metrics?.sections?.executiveVerdict || snapshot?.metrics?.raw || 'No analysis available yet',
+                summary: snapshot?.metrics?.sections?.executiveVerdict || snapshot?.metrics?.raw || null,
                 healthScore,
                 scores: {
-                    maintainability: snapshot?.metrics?.scores?.maintainability ?? 7,
-                    security: snapshot?.metrics?.scores?.security ?? 7,
-                    performance: snapshot?.metrics?.scores?.scalability ?? 7,
-                    documentation: snapshot?.metrics?.scores?.documentation ?? 7,
-                    testing: snapshot?.metrics?.scores?.codeQuality ?? 7,
+                    maintainability: snapshot?.metrics?.scores?.maintainability ?? null,
+                    security: snapshot?.metrics?.scores?.security ?? null,
+                    performance: snapshot?.metrics?.scores?.scalability ?? null,
+                    documentation: snapshot?.metrics?.scores?.documentation ?? null,
+                    testing: snapshot?.metrics?.scores?.codeQuality ?? null,
                 },
                 sections: {
                     strengths: snapshot?.metrics?.sections?.strengths ?? [],
@@ -230,6 +243,9 @@ export async function GET(
                 { status: 401 }
             );
         }
-        return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
+        if (httpStatus(error) === 404) {
+            return NextResponse.json({ error: 'Repository not found.' }, { status: 404 });
+        }
+        return NextResponse.json({ error: 'We could not load this repository from GitHub. Please try again.' }, { status: 502 });
     }
 }

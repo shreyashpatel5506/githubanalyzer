@@ -11,7 +11,7 @@ export async function getLatestScan(supabase: SupabaseClient, userId: string, ow
     if (repositories.length === 0) return null;
 
     const { data: scan, error: scanError } = await supabase
-        .from('repo_scans').select('id')
+        .from('repo_scans').select('id, created_at, completed_at')
         .in('repo_id', repositories.map(({ id }) => id))
         .eq('requested_by_user_id', userId).eq('status', 'completed')
         .order('created_at', { ascending: false }).limit(1).maybeSingle();
@@ -25,6 +25,7 @@ export async function getLatestScan(supabase: SupabaseClient, userId: string, ow
 
     return {
         scanId: scan.id as string,
+        scannedAt: (scan.completed_at || scan.created_at) as string,
         metrics: snapshot?.metrics,
         branch: (snapshot?.file_tree as { branch?: string } | null)?.branch || 'main',
     };

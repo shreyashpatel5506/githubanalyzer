@@ -1,5 +1,6 @@
 import React from 'react';
 import Link from 'next/link';
+import Layout from '@/app/components/Layout';
 import { PLAN_LIMITS, PLAN_NAMES, PLAN_PRICES, formatPrice, type PlanKey } from '@/app/lib/plans';
 import { Check, X, Infinity, Shield, Zap, Github } from 'lucide-react';
 
@@ -32,6 +33,7 @@ const formatValue = (value: number | boolean) => {
 
 export default function PlansPage() {
     return (
+        <Layout>
         <div className="min-h-screen bg-zinc-50 py-16 px-4 dark:bg-black sm:px-6 lg:px-8">
             <div className="mx-auto max-w-7xl">
                 <div className="text-center">
@@ -55,8 +57,8 @@ export default function PlansPage() {
                                         : 'border-zinc-200 dark:border-zinc-800'
                                     }`}
                             >
-                                {isProPlus && (
-                                    <div className="absolute -top-5 left-0 right-0 mx-auto w-32 rounded-full bg-indigo-600 px-3 py-1 text-center text-sm font-medium text-white shadow-md">
+                                {plan.key === 'pro' && (
+                                    <div className="absolute -top-5 left-0 right-0 mx-auto w-32 rounded-full bg-emerald-600 px-3 py-1 text-center text-sm font-medium text-white shadow-md">
                                         Most Popular
                                     </div>
                                 )}
@@ -142,5 +144,6 @@ export default function PlansPage() {
                 </div>
             </div>
         </div>
+        </Layout>
     );
 }

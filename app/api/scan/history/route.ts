@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
+import { failStaleScans } from '@/app/lib/scan-status';
 import { getSessionUser } from '@/app/lib/auth-server';
 
 interface ScanRow {
@@ -29,6 +30,7 @@ export async function GET(request: Request) {
         const scanId = searchParams.get('scanId');
 
         const supabase = createAdminClient();
+        await failStaleScans(supabase, userId).catch((error) => console.error('[HISTORY] Stale scans:', error));
 
         // Get all scans for this user
         let query = supabase

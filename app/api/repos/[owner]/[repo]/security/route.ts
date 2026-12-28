@@ -40,7 +40,7 @@ export async function GET(
         const stored = findingsFromSnapshot(scan.metrics, 'security_issues');
         const issues = rows.length > 0 ? addDetails(rows.map(normalizeSecurityRow), stored) : stored;
 
-        return NextResponse.json({ issues: sortBySeverity(issues), scannedBranch: scan.branch });
+        return NextResponse.json({ issues: sortBySeverity(issues), scannedBranch: scan.branch, scannedAt: scan.scannedAt });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Security fetch error:', error);

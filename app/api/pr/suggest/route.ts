@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { errorStatus, runWithLimit } from '@/app/lib/billing'
+import { PlanLimitError, errorStatus, runWithLimit } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
 import { parseAiList } from '@/app/lib/ai-findings'
 import { runAI } from '@/app/lib/ai-client'
@@ -24,7 +24,8 @@ export async function POST(req: Request) {
             .from('repositories')
             .select('*')
             .eq('id', repoId)
-            .single()
+            .eq('owner_user_id', userId)
+            .maybeSingle()
 
         if (!repo) {
             return NextResponse.json({ error: 'Repository not found' }, { status: 404 })
@@ -67,6 +68,6 @@ Suggest 3-5 improvements as pull requests:
 
     } catch (error: unknown) {
         console.error('PR suggestion error:', error)
-        return NextResponse.json({ error: error instanceof Error ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
+        return NextResponse.json({ error: error instanceof PlanLimitError ? error.message : 'Unexpected error' }, { status: errorStatus(error) })
     }
 }

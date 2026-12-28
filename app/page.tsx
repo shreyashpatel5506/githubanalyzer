@@ -101,8 +101,8 @@ export default function HomePage() {
       setAnalysis(result.analysis);
       setData(updated);
       localStorage.setItem("githubData", JSON.stringify(updated));
-    } catch {
-      setAnalysis({ error: "AI analysis failed" });
+    } catch (err: unknown) {
+      setAnalysis({ error: errorMessage(err, "AI analysis failed") });
     } finally {
       setAiLoading(false);
     }
