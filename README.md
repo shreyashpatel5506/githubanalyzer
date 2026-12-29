@@ -1,7 +1,7 @@
 # ClarityCode — AI-powered Repository Analyzer
 
 ClarityCode analyzes GitHub repositories to surface code smells, dependency risks, security issues, and architectural hotspots using static analysis and multiple AI models (Groq, OpenAI, Gemini).
-
+wiki:-https://deepwiki.com/shreyashpatel5506/githubanalyzer/2-authentication-and-session-management
 ## 🚀 Working Features
 - **Repository Scanning Engine**: Analyzes code architecture, languages, and dependencies via GitHub API.
 - **Billing Meters (Local)**: Tracking logic exists to decrement available usage tokens (repo scans, PR creations, deep scans).
