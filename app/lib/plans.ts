@@ -41,8 +41,8 @@ export type PaidPlanKey = Exclude<PlanKey, 'free'>;
 
 export const PLAN_PRICES: Record<PlanKey, number> = {
     free: 0,
-    pro: 0.20,
-    pro_plus: 2,
+    pro: 3.00,
+    pro_plus: 6.00,
 };
 
 export const PLAN_NAMES: Record<PlanKey, string> = {
