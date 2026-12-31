@@ -6,7 +6,7 @@ import Layout from "../components/Layout";
 import PaymentModal from "../components/PaymentModal";
 import { Card, CardContent } from "../components/Card";
 import { CheckCircle2, Crown, ShieldCheck, Sparkles, Zap } from "lucide-react";
-import { PLAN_NAMES, PLAN_PRICES, formatPrice, planRank, type PlanKey } from "@/app/lib/plans";
+import { PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, canBuyPlan, formatPrice, planRank, type PlanKey } from "@/app/lib/plans";
 import { PAYMENT_MESSAGES, blocksCheckout, usePaymentConfirmation } from "@/app/lib/use-payment-confirmation";
 import { useProfile } from "@/app/lib/use-profile";
 
@@ -77,6 +77,10 @@ function PricingPageContent() {
                     Same clean workflow. More depth, automation, and insights as you scale.
                 </p>
 
+                <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
+                    Each payment gives {PLAN_PERIOD_DAYS} days of access. We never charge you automatically.
+                </p>
+
                 {paymentBanner && (
                     <div
                         role="status"
@@ -97,7 +101,9 @@ function PricingPageContent() {
                     const isPopular = plan.key === "pro";
                     const isCurrentPlan = currentPlan === plan.key;
                     const isIncluded = !!currentPlan && plan.key !== "free" && planRank(plan.key) < planRank(currentPlan);
-                    const isDisabled = status === "loading" || isCurrentPlan || isIncluded || blocksCheckout(phase);
+                    const canRenew = isCurrentPlan && plan.key !== "free"
+                        && canBuyPlan({ plan: currentPlan, endsAt: profile?.planEndsAt ?? null }, plan.key);
+                    const isDisabled = status === "loading" || (isCurrentPlan && !canRenew) || isIncluded || blocksCheckout(phase);
                     const buttonClass = `block text-center w-full rounded-lg px-4 py-2.5 text-sm font-bold transition ${isDisabled
                         ? "bg-gray-200 text-gray-500 dark:bg-gray-700 dark:text-gray-300 cursor-not-allowed"
                         : "bg-emerald-600 hover:bg-emerald-700 text-white shadow-lg shadow-emerald-600/20"
@@ -124,7 +130,7 @@ function PricingPageContent() {
 
                                 <div className="flex items-end gap-1">
                                     <span className="text-4xl font-black text-gray-900 dark:text-white">{formatPrice(plan.key)}</span>
-                                    <span className="text-gray-500 dark:text-gray-400 mb-1">{PLAN_PRICES[plan.key] > 0 ? "/month" : "forever"}</span>
+                                    <span className="text-gray-500 dark:text-gray-400 mb-1">{PLAN_PRICES[plan.key] > 0 ? `/ ${PLAN_PERIOD_DAYS} days` : "forever"}</span>
                                 </div>
 
                                 <div className="space-y-2">
@@ -142,7 +148,8 @@ function PricingPageContent() {
                                     </a>
                                 ) : (
                                     <button onClick={() => setSelectedPlan(plan.key)} disabled={isDisabled} className={buttonClass}>
-                                        {isCurrentPlan ? "Current Plan"
+                                        {canRenew ? `Renew ${PLAN_NAMES[plan.key]}`
+                                            : isCurrentPlan ? "Current Plan"
                                             : isIncluded ? `Included in ${PLAN_NAMES[currentPlan]}`
                                                 : plan.key === "free" ? "Switch to Free" : `Choose ${PLAN_NAMES[plan.key]}`}
                                     </button>
@@ -154,7 +161,7 @@ function PricingPageContent() {
             </div>
 
             {selectedPlan && (
-                <PaymentModal onClose={closeModal} planKey={selectedPlan} phase={phase} onApproved={confirm} />
+                <PaymentModal onClose={closeModal} planKey={selectedPlan} renewing={selectedPlan === currentPlan} phase={phase} onApproved={confirm} />
             )}
         </div>
     );

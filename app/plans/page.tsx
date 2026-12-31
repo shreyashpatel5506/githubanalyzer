@@ -1,7 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import Layout from '@/app/components/Layout';
-import { PLAN_LIMITS, PLAN_NAMES, PLAN_PRICES, formatPrice, type PlanKey } from '@/app/lib/plans';
+import { PLAN_LIMITS, PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, formatPrice, type PlanKey } from '@/app/lib/plans';
 import { Check, X, Infinity, Shield, Zap, Github } from 'lucide-react';
 
 type PlanLimits = (typeof PLAN_LIMITS)[PlanKey];
@@ -70,7 +70,7 @@ export default function PlansPage() {
                                         {formatPrice(plan.key)}
                                     </span>
                                     {PLAN_PRICES[plan.key] > 0 && (
-                                        <span className="ml-1 text-lg font-normal text-zinc-500">/month</span>
+                                        <span className="ml-1 text-lg font-normal text-zinc-500">/ {PLAN_PERIOD_DAYS} days</span>
                                     )}
                                 </div>
                                 <ul className="mb-8 space-y-4 flex-1">

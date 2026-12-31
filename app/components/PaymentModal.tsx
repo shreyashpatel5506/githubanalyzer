@@ -2,13 +2,15 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { X, CreditCard, Check } from "lucide-react";
-import { PLAN_NAMES, formatPrice, type PlanKey } from "@/app/lib/plans";
+import { PLAN_NAMES, PLAN_PERIOD_DAYS, formatPrice, type PlanKey } from "@/app/lib/plans";
 import { PAYMENT_MESSAGES, blocksCheckout, isBusy, type PaymentPhase } from "@/app/lib/use-payment-confirmation";
 import { planChanged } from "@/app/lib/use-profile";
 
 interface PaymentModalProps {
     onClose: () => void;
     planKey: PlanKey;
+    /** The user already has this plan and adds more days to it. */
+    renewing: boolean;
     /** State of the order being confirmed, owned by the page. */
     phase: PaymentPhase;
     onApproved: (orderId: string) => Promise<PaymentPhase>;
@@ -71,7 +73,7 @@ const TONE_CLASSES = {
     info: "bg-white/10 text-gray-200",
 };
 
-export default function PaymentModal({ onClose, planKey, phase, onApproved }: PaymentModalProps) {
+export default function PaymentModal({ onClose, planKey, renewing, phase, onApproved }: PaymentModalProps) {
     const [step, setStep] = useState<CheckoutStep>("loading");
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [notice, setNotice] = useState<{ tone: keyof typeof TONE_CLASSES; text: string } | null>(null);
@@ -200,7 +202,7 @@ export default function PaymentModal({ onClose, planKey, phase, onApproved }: Pa
                 <div className="bg-linear-to-br from-gray-900 to-purple-900 rounded-2xl p-6 sm:p-8 max-w-md w-full border border-white/20 shadow-2xl">
                     <div className="flex items-center justify-between mb-6">
                         <h2 id="payment-title" className="text-2xl font-bold text-white">
-                            {isFree ? "Switch to Free" : `Upgrade to ${PLAN_NAMES[planKey]}`}
+                            {isFree ? "Switch to Free" : `${renewing ? "Renew" : "Upgrade to"} ${PLAN_NAMES[planKey]}`}
                         </h2>
                         <button
                             onClick={onClose}
@@ -287,7 +289,7 @@ export default function PaymentModal({ onClose, planKey, phase, onApproved }: Pa
 
                     {!isFree && !finished && (
                         <p className="text-xs text-gray-400 text-center mt-4">
-                            One-time payment. You will not be charged again automatically. Pay with PayPal or a debit or credit card.
+                            One payment for {PLAN_PERIOD_DAYS} days{renewing ? ", added to the days you have left" : ", starting today"}. You will not be charged again automatically. Pay with PayPal or a debit or credit card.
                         </p>
                     )}
                 </div>

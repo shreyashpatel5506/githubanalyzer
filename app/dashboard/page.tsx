@@ -30,9 +30,9 @@ export default function DashboardPage() {
             return res.json();
         };
         try {
-            const [nextStats, history] = await Promise.all([read("/api/dashboard/stats"), read("/api/scan/history")]);
+            const [nextStats, history] = await Promise.all([read("/api/dashboard/stats"), read("/api/scan/history?recent=1")]);
             setStats(nextStats);
-            setRecentScans((history.scans || []).slice(0, 5));
+            setRecentScans(history.scans || []);
         } catch (err) {
             console.error(err);
         }

@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import { appUrl } from '@/app/lib/app-url';
 import { getSessionUser } from '@/app/lib/auth-server';
-import { resolveUserPlan } from '@/app/lib/entitlements';
+import { getEntitlement } from '@/app/lib/entitlements';
 import { captureAndSettle, findPayment, isPayPalId, settleOrder, type Settlement } from '@/app/lib/payments';
-import { planRank } from '@/app/lib/plans';
+import { canBuyPlan } from '@/app/lib/plans';
 import { createAdminClient } from '@/app/lib/supabase';
 
 /**
@@ -43,7 +43,7 @@ export async function POST(req: Request) {
         let result: Settlement;
         if (payment.fulfilled_at) {
             result = { state: 'active', plan: payment.plan_key, outcome: payment.outcome, alreadyDone: true };
-        } else if (planRank(await resolveUserPlan(user.userId, supabase)) >= planRank(payment.plan_key)) {
+        } else if (!canBuyPlan(await getEntitlement(user.userId, supabase), payment.plan_key)) {
             // Paid in another tab meanwhile. Settle this order if it was charged, but never charge it now.
             result = await settleOrder(supabase, orderId, 'capture');
             if (result.state === 'not_captured') return NextResponse.json({ state: 'already_active' });

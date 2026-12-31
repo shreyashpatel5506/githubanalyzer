@@ -1,8 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { currentPeriod, giveBack } from './billing';
 
-/** A scan that is still unfinished after this long was interrupted, so a new one may start. */
-export const STALE_SCAN_MS = 15 * 60 * 1000;
+/** The server allows a scan five minutes. One that is still unfinished after this long was interrupted, so a new one may start. */
+export const STALE_SCAN_MS = 6 * 60 * 1000;
 const UNFINISHED = ['pending', 'processing'];
 
 /**

@@ -5,6 +5,7 @@ import Layout from "./components/Layout";
 import SearchBar from "./components/SearchBar";
 import ProfileCard from "./components/ProfileCard";
 import ProfileAIAnalysis from "./components/ProfileAIAnalysis";
+import SampleReport from "./components/SampleReport";
 import ShareModal from "./components/ShareModal";
 import { StatsGrid } from "./components/StatsGrid";
 import { Card, CardContent } from "./components/Card";
@@ -195,6 +196,8 @@ export default function HomePage() {
           {error && <p className="text-red-500 mt-6 font-medium">{error}</p>}
         </div>
       )}
+
+      {!data && <SampleReport isSignedIn={isSignedIn} />}
 
       {/* ================= RESULTS ================= */}
       {data && (

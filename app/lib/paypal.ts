@@ -22,6 +22,7 @@ export type PayPalOrder = {
     status?: string;
     links?: PayPalLink[];
     purchase_units?: Array<{
+        reference_id?: string;
         custom_id?: string;
         amount?: PayPalMoney;
         payee?: { merchant_id?: string };

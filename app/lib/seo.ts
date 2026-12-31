@@ -1,4 +1,12 @@
+export const siteTitle = "ClarityCode | GitHub Bug Scanner & AI README Generator";
+
+export const siteDescription =
+  "GitHub bug scanner that finds bugs, code smells and security issues in your repositories and suggests fixes. Includes an AI README generator.";
+
 export const defaultSeoKeywords = [
+  "GitHub bug scanner",
+  "code smells",
+  "AI README generator",
   "GitHub profile analysis",
   "GitHub repository analysis",
   "AI code review",

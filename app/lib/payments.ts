@@ -3,7 +3,7 @@ import {
     PayPalError, capturePayPalOrder, getPayPalEnvironment, getPayPalOrder,
     type PayPalCapture, type PayPalOrder,
 } from './paypal';
-import { PLAN_PRICES, isPaidPlan, type PaidPlanKey } from './plans';
+import { PLAN_PERIOD_DAYS, PLAN_PRICES, isPaidPlan, type PaidPlanKey } from './plans';
 
 /**
  * The only code that turns a PayPal payment into a paid plan. The browser
@@ -39,16 +39,18 @@ export function isPayPalId(value: unknown): value is string {
     return typeof value === 'string' && /^[A-Z0-9]{10,36}$/.test(value);
 }
 
+/** Stored in the PayPal order, so a payment keeps the terms it was sold with. */
+export function orderReference(planKey: PaidPlanKey): string {
+    return `plan_${planKey}_${PLAN_PERIOD_DAYS}d`;
+}
+
 /**
- * Days of access per payment. Unset keeps today's behavior: a payment gives
- * access with no end date. Set PLAN_PERIOD_DAYS=30 to enforce monthly access.
+ * Days of access this order was sold with. Orders from before the 30-day plans
+ * say only "plan_pro": those customers bought access without an end date.
  */
-export function planPeriodDays(): number | null {
-    const raw = process.env.PLAN_PERIOD_DAYS?.trim();
-    if (!raw) return null;
-    const days = Number(raw);
-    if (!Number.isInteger(days) || days < 1) throw new Error('PLAN_PERIOD_DAYS must be a positive whole number');
-    return days;
+export function periodDaysOf(order: PayPalOrder): number | null {
+    const days = order.purchase_units?.[0]?.reference_id?.match(/_(\d{1,4})d$/)?.[1];
+    return days ? Number(days) : null;
 }
 
 export function getCapture(order: PayPalOrder): PayPalCapture | null {
@@ -205,7 +207,7 @@ export async function settleOrder(supabase: SupabaseClient, orderId: string, sou
         p_amount: capture.amount!.value,
         p_currency: capture.amount!.currency_code,
         p_captured_at: capture.create_time || null,
-        p_period_days: planPeriodDays(),
+        p_period_days: periodDaysOf(order),
         p_source: source,
     });
     if (error) throw new Error(`Plan activation failed: ${error.message}`);

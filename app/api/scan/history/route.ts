@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/app/lib/supabase';
 import { failStaleScans } from '@/app/lib/scan-status';
 import { getSessionUser } from '@/app/lib/auth-server';
+import { resolveUserPlan } from '@/app/lib/entitlements';
+import { PLAN_LIMITS } from '@/app/lib/plans';
 
 interface ScanRow {
     id: string;
@@ -18,6 +20,12 @@ interface ScanRow {
     } | null;
 }
 
+const RECENT_SCANS = 5;
+
+/**
+ * The full list belongs to the paid plans. One scan (?scanId=) stays open, because
+ * pages follow a running scan with it, and so does the dashboard's ?recent=1.
+ */
 export async function GET(request: Request) {
     try {
         const sessionUser = await getSessionUser();
@@ -28,9 +36,16 @@ export async function GET(request: Request) {
 
         const { searchParams } = new URL(request.url);
         const scanId = searchParams.get('scanId');
+        const recent = searchParams.get('recent') === '1';
 
         const supabase = createAdminClient();
         await failStaleScans(supabase, userId).catch((error) => console.error('[HISTORY] Stale scans:', error));
+
+        if (!scanId && !recent && !PLAN_LIMITS[await resolveUserPlan(userId, supabase)].scan_history) {
+            return NextResponse.json(
+                { error: 'Scan History is part of the Pro and Pro Plus plans.', code: 'PLAN_REQUIRED' }, { status: 403 }
+            );
+        }
 
         // Get all scans for this user
         let query = supabase
@@ -53,7 +68,7 @@ export async function GET(request: Request) {
         if (scanId) {
             query = query.eq('id', scanId).limit(1);
         } else {
-            query = query.limit(50);
+            query = query.limit(recent ? RECENT_SCANS : 50);
         }
 
         const { data: scans, error } = await query;

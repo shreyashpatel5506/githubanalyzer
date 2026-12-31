@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Layout from "@/app/components/Layout";
-import { Clock, CheckCircle, XCircle, AlertCircle } from "lucide-react";
+import { Clock, CheckCircle, XCircle, AlertCircle, Lock } from "lucide-react";
 import Link from "next/link";
 
 interface ScanHistory {
@@ -22,12 +22,17 @@ interface ScanHistory {
 export default function HistoryPage() {
     const [history, setHistory] = useState<ScanHistory[]>([]);
     const [loading, setLoading] = useState(true);
+    const [locked, setLocked] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
         fetch("/api/scan/history")
             .then(async (res) => {
                 if (res.status === 401) throw new Error("Sign in with GitHub to see your scan history.");
+                if (res.status === 403) {
+                    setLocked(true);
+                    return { scans: [] };
+                }
                 if (!res.ok) throw new Error("We could not load your scan history. Please try again.");
                 return res.json();
             })
@@ -81,6 +86,15 @@ export default function HistoryPage() {
                         <div className="text-center py-20 text-white text-xl">Loading history...</div>
                     ) : error ? (
                         <div className="text-center py-20 px-4 bg-white/10 rounded-2xl text-gray-200">{error}</div>
+                    ) : locked ? (
+                        <div className="text-center py-20 px-4 bg-white/10 rounded-2xl">
+                            <Lock className="mx-auto mb-4 text-purple-300" size={48} />
+                            <h2 className="text-2xl font-bold text-white mb-2">Scan History is locked on the Free plan</h2>
+                            <p className="text-gray-300 mb-6">Your scans are saved. Get Pro or Pro Plus to see the full list.</p>
+                            <Link href="/pricing" className="inline-block rounded-lg bg-purple-600 px-6 py-3 font-semibold text-white hover:bg-purple-700 transition-colors">
+                                View plans
+                            </Link>
+                        </div>
                     ) : history.length === 0 ? (
                         <div className="text-center py-20 bg-white/10 rounded-2xl">
                             <div className="text-6xl mb-4">📜</div>

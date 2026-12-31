@@ -3,6 +3,7 @@ import { filterFilesForScanning, FileEntry } from './fileFilter';
 import { detectSmells, Smell } from './smellDetectors';
 import { getScanLimits } from './scanConfig';
 import { analyzeDatabaseArtifacts } from './databaseAnalyzer';
+import { TimeLimitError, withTimeLimit } from '../time-limit';
 
 const PARALLEL_DOWNLOADS = 8;
 
@@ -10,6 +11,8 @@ export interface ScanOptions {
   branch?: string | null;
   token?: string | null;
   planTier?: string;
+  /** Stops reading files after this long. The files read until then are still scanned. */
+  timeLimitMs?: number;
 }
 
 export interface SmellWithFile extends Smell {
@@ -26,6 +29,8 @@ export interface ScanResult {
   filePaths: string[];
   /** True when the repository could not be read well enough to trust the result. */
   incomplete: boolean;
+  /** True when the time limit was reached before every file was read. */
+  timedOut: boolean;
   smells: SmellWithFile[];
   bugs: SmellWithFile[];
   securityIssues: SmellWithFile[];
@@ -53,7 +58,9 @@ export async function scanRepositoryFiles(
   repo: string,
   options: ScanOptions = {}
 ): Promise<ScanResult> {
-  const { branch = null, token = null, planTier = 'free' } = options;
+  const { branch = null, token = null, planTier = 'free', timeLimitMs = 150_000 } = options;
+  const deadline = Date.now() + timeLimitMs;
+  const inTime = <T>(work: Promise<T>) => withTimeLimit(work, deadline - Date.now());
   const limits = getScanLimits(planTier);
 
   const result: ScanResult = {
@@ -64,6 +71,7 @@ export async function scanRepositoryFiles(
     filesAnalyzed: 0,
     filePaths: [],
     incomplete: false,
+    timedOut: false,
     smells: [],
     bugs: [],
     securityIssues: [],
@@ -93,7 +101,7 @@ export async function scanRepositoryFiles(
     let targetBranch = branch;
     if (!targetBranch) {
       try {
-        const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
+        const { data: repoData } = await inTime(octokit.rest.repos.get({ owner, repo }));
         targetBranch = repoData.default_branch;
       } catch {
         targetBranch = 'main';
@@ -104,12 +112,12 @@ export async function scanRepositoryFiles(
     // 2. Fetch repo tree (recursive)
     let treeItems: FileEntry[] = [];
     try {
-      const { data: treeData } = await octokit.rest.git.getTree({
+      const { data: treeData } = await inTime(octokit.rest.git.getTree({
         owner,
         repo,
         tree_sha: targetBranch,
         recursive: '1',
-      });
+      }));
 
       treeItems = (treeData.tree || [])
         .filter((item) => item.type === 'blob')
@@ -122,6 +130,7 @@ export async function scanRepositoryFiles(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown tree fetch error';
       result.incomplete = true;
+      result.timedOut = err instanceof TimeLimitError;
       result.errors.push(`Failed to fetch repository tree: ${message}`);
       return result;
     }
@@ -144,13 +153,15 @@ export async function scanRepositoryFiles(
     const contents = new Array<string | null>(scannable.length).fill(null);
     let next = 0;
     let failed = 0;
+    let read = 0;
     let lastError = '';
     const download = async () => {
-      while (next < scannable.length) {
+      while (next < scannable.length && Date.now() < deadline) {
         const index = next++;
         try {
           const { data } = await octokit.rest.repos.getContent({ owner, repo, path: scannable[index].path, ref: targetBranch! });
           const encoded = Array.isArray(data) ? undefined : (data as { content?: string }).content;
+          read++;
           if (encoded) contents[index] = Buffer.from(encoded, 'base64').toString('utf-8');
         } catch (err: unknown) {
           failed++;
@@ -158,11 +169,18 @@ export async function scanRepositoryFiles(
         }
       }
     };
-    await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, download));
+    try {
+      await inTime(Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, download)));
+    } catch (err: unknown) {
+      if (!(err instanceof TimeLimitError)) throw err;
+    }
+    const unread = scannable.length - read;
+    result.timedOut = unread > failed;
+    if (result.timedOut) result.errors.push(`Time limit reached: ${read} of ${scannable.length} files were read.`);
 
     if (failed > 0) result.errors.push(`${failed} of ${scannable.length} files could not be read: ${lastError}`);
     // Results from less than half of the files would look better than the repository is.
-    result.incomplete = failed > scannable.length / 2;
+    result.incomplete = unread > scannable.length / 2;
 
     const fetchedFiles: Array<{ path: string; content: string }> = [];
     scannable.forEach((file, index) => {

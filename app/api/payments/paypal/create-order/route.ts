@@ -2,10 +2,10 @@ import { randomUUID } from 'crypto';
 import { NextResponse } from 'next/server';
 import { appUrl } from '@/app/lib/app-url';
 import { getSessionUser } from '@/app/lib/auth-server';
-import { resolveUserPlan } from '@/app/lib/entitlements';
-import { CURRENCY, insertPayment } from '@/app/lib/payments';
+import { getEntitlement } from '@/app/lib/entitlements';
+import { CURRENCY, insertPayment, orderReference } from '@/app/lib/payments';
 import { createPayPalOrder } from '@/app/lib/paypal';
-import { PLAN_NAMES, PLAN_PRICES, isPaidPlan, planRank } from '@/app/lib/plans';
+import { PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, canBuyPlan, isPaidPlan } from '@/app/lib/plans';
 import { ensureProfile } from '@/app/lib/profile-server';
 import { createAdminClient } from '@/app/lib/supabase';
 
@@ -22,8 +22,9 @@ export async function POST(req: Request) {
         const supabase = createAdminClient();
         await ensureProfile(user, supabase);
 
-        const currentPlan = await resolveUserPlan(user.userId, supabase);
-        if (planRank(currentPlan) >= planRank(planKey)) {
+        const current = await getEntitlement(user.userId, supabase);
+        const currentPlan = current.plan;
+        if (!canBuyPlan(current, planKey)) {
             return NextResponse.json(
                 { error: `Your ${PLAN_NAMES[currentPlan]} plan is already active.`, currentPlan }, { status: 409 }
             );
@@ -33,9 +34,9 @@ export async function POST(req: Request) {
         const order = await createPayPalOrder({
             intent: 'CAPTURE',
             purchase_units: [{
-                reference_id: `plan_${planKey}`,
+                reference_id: orderReference(planKey),
                 custom_id: `${user.userId}:${planKey}`,
-                description: `ClarityCode ${PLAN_NAMES[planKey]} plan`,
+                description: `ClarityCode ${PLAN_NAMES[planKey]} plan, ${PLAN_PERIOD_DAYS} days`,
                 amount: { currency_code: CURRENCY, value: amount },
             }],
             application_context: {

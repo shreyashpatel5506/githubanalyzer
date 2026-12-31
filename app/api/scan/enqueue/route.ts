@@ -11,6 +11,9 @@ import { STALE_SCAN_MS, failScan } from '@/app/lib/scan-status';
 import { workerToken } from '@/app/lib/session-token';
 import { createAdminClient } from '@/app/lib/supabase';
 
+/** Seconds. The longest run Vercel allows on the Hobby plan. It covers after(), which waits for the worker. */
+export const maxDuration = 300;
+
 function guestIdOf(req: Request): string {
     const userAgent = req.headers.get('user-agent') || 'unknown';
     const ip = req.headers.get('x-forwarded-for') || '127.0.0.1';

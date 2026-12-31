@@ -51,6 +51,11 @@ export const PLAN_NAMES: Record<PlanKey, string> = {
     pro_plus: 'Pro Plus',
 };
 
+/** One payment gives this many days. Nothing is charged automatically. */
+export const PLAN_PERIOD_DAYS = 30;
+/** The same plan can be bought again only near its end. The new days are added to the days left. */
+export const RENEW_WINDOW_DAYS = 7;
+
 const PLAN_RANK: Record<PlanKey, number> = { free: 0, pro: 1, pro_plus: 2 };
 
 export function isPlanKey(value: unknown): value is PlanKey {
@@ -63,6 +68,13 @@ export function isPaidPlan(value: unknown): value is PaidPlanKey {
 
 export function planRank(plan: PlanKey): number {
     return PLAN_RANK[plan];
+}
+
+/** True when the plan can be bought now: it is higher, or it is the current plan and ends soon. */
+export function canBuyPlan(current: { plan: PlanKey; endsAt: string | null }, plan: PaidPlanKey): boolean {
+    if (planRank(plan) > planRank(current.plan)) return true;
+    return plan === current.plan && !!current.endsAt
+        && new Date(current.endsAt).getTime() - Date.now() <= RENEW_WINDOW_DAYS * 86_400_000;
 }
 
 export function formatPrice(plan: PlanKey): string {

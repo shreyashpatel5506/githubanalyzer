@@ -11,7 +11,14 @@ import { buildScanPrompt, fallbackScores } from '@/app/lib/scanner/scanReport'
 import { resolveUserPlan } from '@/app/lib/entitlements'
 import { healthScore } from '@/app/lib/repo-analysis'
 import { failScan } from '@/app/lib/scan-status'
+import { withTimeLimit } from '@/app/lib/time-limit'
 import { decryptToken } from '@/app/lib/token-crypto'
+
+/** Seconds. The longest run Vercel allows on the Hobby plan. */
+export const maxDuration = 300;
+/** Reading files and the AI review stop before that, so the result can still be saved. */
+const READ_LIMIT_MS = 150_000;
+const AI_LIMIT_MS = 75_000;
 
 /** The scan could not produce a trustworthy result. The message is shown to the user. */
 class ScanError extends Error {}
@@ -99,9 +106,13 @@ export async function POST(req: Request) {
         const realScan = await scanRepositoryFiles(repoOwner, repoName, {
             token: githubToken,
             planTier: scan.requested_by_user_id ? await resolveUserPlan(scan.requested_by_user_id, supabase) : 'free',
+            timeLimitMs: READ_LIMIT_MS,
         });
 
         // Never guess findings for code that was not read.
+        if (realScan.timedOut && realScan.incomplete) {
+            throw new ScanError('This repository took too long to read. Please try again in a few minutes.');
+        }
         if (realScan.incomplete) {
             console.warn('[Worker] Repository could not be read:', realScan.errors);
             throw new ScanError('We could not read this repository from GitHub. Please sign in again or try again in a few minutes.');
@@ -118,7 +129,7 @@ export async function POST(req: Request) {
         // 3. AI narrative, based on the scan results. The scan is still useful without it.
         let analysis = '';
         try {
-            analysis = await runAI(buildScanPrompt(repo, realScan, health));
+            analysis = await withTimeLimit(runAI(buildScanPrompt(repo, realScan, health)), AI_LIMIT_MS);
         } catch (aiError) {
             console.warn('[Worker] AI summary generation failed, continuing without it:', aiError);
         }

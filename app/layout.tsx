@@ -3,7 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import Script from "next/script";
 import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
-import { getSiteUrl, defaultSeoKeywords } from "@/app/lib/seo";
+import { getSiteUrl, defaultSeoKeywords, siteDescription, siteTitle } from "@/app/lib/seo";
 import './globals.css';
 
 
@@ -20,20 +20,18 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(getSiteUrl()),
   title: {
-    default: "ClarityCode | AI GitHub Profile & Repository Analysis",
+    default: siteTitle,
     template: "%s | ClarityCode",
   },
-  description:
-    "Analyze GitHub profiles and repositories with AI to detect bugs, security issues, and code smells with actionable improvement recommendations.",
+  description: siteDescription,
   keywords: defaultSeoKeywords,
   authors: [{ name: "ClarityCode Team" }],
   alternates: {
     canonical: "/",
   },
   openGraph: {
-    title: "ClarityCode | AI GitHub Profile & Repository Analysis",
-    description:
-      "Analyze GitHub profiles and repositories with AI. Detect code smells, bugs, and security risks with recruiter-grade insights.",
+    title: siteTitle,
+    description: siteDescription,
     url: "/",
     siteName: "ClarityCode",
     type: "website",
@@ -41,8 +39,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "ClarityCode | AI GitHub Profile & Repository Analysis",
-    description: "Analyze repositories and GitHub profiles with actionable AI insights.",
+    title: siteTitle,
+    description: siteDescription,
   },
   robots: {
     index: true,
