@@ -21,7 +21,7 @@ export const defaultSeoKeywords = [
   "repository insights",
 ];
 
-const FALLBACK_SITE_URL = "https://claritycode.vercel.app";
+const FALLBACK_SITE_URL = "https://gitprofileai.vercel.app";
 
 export function getSiteUrl(): string {
   const envSiteUrl =

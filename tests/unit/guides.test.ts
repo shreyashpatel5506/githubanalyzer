@@ -17,3 +17,13 @@ describe.each(GUIDES)('guide $slug', ({ title, description, sections }) => {
     });
 });
 it('every guide has its own address', () => expect(new Set(GUIDES.map(({ slug }) => slug)).size).toBe(GUIDES.length));
+it('links point to our own site when no address is set', async () => {
+    const { vi } = await import('vitest');
+    vi.stubEnv('NEXT_PUBLIC_SITE_URL', '');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', '');
+    const { default: sitemap } = await import('@/app/sitemap');
+    const urls = sitemap().map(({ url }) => url);
+    vi.unstubAllEnvs();
+    expect(urls).toHaveLength(12);
+    expect(urls.every((url) => url.startsWith('https://gitprofileai.vercel.app/'))).toBe(true);
+});
