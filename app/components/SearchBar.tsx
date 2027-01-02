@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef } from "react";
 import { Search, ArrowRight, Github } from "lucide-react";
 
 interface SearchBarProps {
@@ -28,16 +28,6 @@ export default function SearchBar({ onSearch, loading = false }: SearchBarProps)
     const handleBlur = () => {
         setIsFocused(false);
     };
-
-    // Auto-focus on mount for better UX
-    useEffect(() => {
-        const timer = setTimeout(() => {
-            if (inputRef.current) {
-                inputRef.current.focus();
-            }
-        }, 500);
-        return () => clearTimeout(timer);
-    }, []);
 
     return (
         <div className="w-full max-w-2xl mx-auto">

@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { detectLogicMistakes, loopNeedsOrder } from './logicRules';
 import { SCAN_CONFIG } from './scanConfig';
 import { detectTextSmells, isHardcodedSecret, isInterpolatedSql } from './textRules';
 
@@ -12,6 +13,10 @@ export interface Smell {
   confidence: number;
   file?: string;
   suggestedFix?: string;
+  /** When it goes wrong, with an example. */
+  trigger?: string;
+  /** True when the code alone cannot show whether this is a mistake. */
+  needsContext?: boolean;
 }
 
 export interface FileMetrics {
@@ -222,6 +227,13 @@ function promiseChain(node: ts.Node): ts.Node {
   return chain;
 }
 
+/** Does the function look at the length of the same list anywhere? */
+function checksLength(node: ts.ElementAccessExpression, sourceFile: ts.SourceFile): boolean {
+  let scope: ts.Node = node;
+  while (scope.parent && !ts.isFunctionLike(scope)) scope = scope.parent;
+  return getNodeText(scope, sourceFile).includes(`${getNodeText(node.expression, sourceFile)}.length`);
+}
+
 const maintainabilityRules: Rule[] = [
   ({ metrics, sourceFile }) => {
     const findings: Smell[] = [];
@@ -282,7 +294,7 @@ const maintainabilityRules: Rule[] = [
           if (bodyLength > SCAN_CONFIG.THRESHOLDS.LARGE_FUNCTION_LOC) {
             findings.push({
               id: 'LONG_FUNCTION',
-              severity: 'high',
+              severity: 'low',
               category: 'maintainability',
               lineStart: startLine,
               lineEnd: endLine,
@@ -302,7 +314,7 @@ const maintainabilityRules: Rule[] = [
       if (ts.isClassDeclaration(node) && node.members.length > 15) {
         findings.push({
           id: 'LARGE_CLASS',
-          severity: 'high',
+          severity: 'low',
           category: 'maintainability',
           lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
           lineEnd: posToLine(sourceFile, node.getEnd()),
@@ -354,11 +366,13 @@ const maintainabilityRules: Rule[] = [
 ];
 
 const reliabilityRules: Rule[] = [
+  ({ sourceFile }) => detectLogicMistakes(sourceFile),
   ({ sourceFile }) => {
     const findings: Smell[] = [];
 
     const visit = (node: ts.Node) => {
-      if (ts.isCatchClause(node) && (!node.block.statements || node.block.statements.length === 0)) {
+      // A comment in the block says that the author ignores the error on purpose.
+      if (ts.isCatchClause(node) && /^\{\s*\}$/.test(getNodeText(node.block, sourceFile))) {
         findings.push({
           id: 'EMPTY_CATCH',
           severity: 'high',
@@ -375,16 +389,20 @@ const reliabilityRules: Rule[] = [
         let parent = node.parent;
         // A function inside the loop runs on its own, so the loop does not wait for it here.
         while (parent && !ts.isFunctionLike(parent)) {
-          if (ts.isForStatement(parent) || ts.isForOfStatement(parent) || ts.isForInStatement(parent) || ts.isWhileStatement(parent)) {
-            findings.push({
-              id: 'AWAIT_IN_LOOP',
-              severity: 'medium',
-              category: 'reliability',
-              lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
-              message: 'Await inside loop can cause serial execution and timeout risk.',
-              confidence: 0.9,
-              suggestedFix: 'Batch independent async work with Promise.all where ordering is not required.',
-            });
+          if (ts.isIterationStatement(parent, false)) {
+            if (!loopNeedsOrder(parent)) {
+              findings.push({
+                id: 'AWAIT_IN_LOOP',
+                severity: 'low',
+                category: 'reliability',
+                lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
+                message: 'Each round of this loop waits for the one before it.',
+                trigger: 'With many items the waiting times add up, and the request can run out of time. If the steps must keep their order, this is correct.',
+                confidence: 0.4,
+                needsContext: true,
+                suggestedFix: 'If the steps do not depend on each other, run them together with Promise.all. If the order matters, keep it.',
+              });
+            }
             break;
           }
           parent = parent.parent;
@@ -412,14 +430,17 @@ const reliabilityRules: Rule[] = [
       }
 
       if (ts.isElementAccessExpression(node) && ts.isNumericLiteral(node.argumentExpression) && node.argumentExpression.text === '0' &&
-        !ts.isPropertyAccessChain(node.parent) && ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) {
+        !ts.isPropertyAccessChain(node.parent) && ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node
+        && !checksLength(node, sourceFile)) {
         findings.push({
           id: 'UNGUARDED_ARRAY_ACCESS',
           severity: 'low',
           category: 'reliability',
           lineStart: posToLine(sourceFile, node.getStart(sourceFile)),
-          message: 'Array element access at index 0 without visible length guard may fail on empty arrays.',
-          confidence: 0.62,
+          message: 'This reads the first item without a visible check that there is one.',
+          trigger: 'When the list is empty, this line throws an error.',
+          confidence: 0.5,
+          needsContext: true,
           suggestedFix: 'Guard with array length checks before accessing fixed indexes.',
         });
       }

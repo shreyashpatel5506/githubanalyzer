@@ -444,7 +444,7 @@ export default function RepoDetailPage() {
                                                     : "This repository is not scanned yet. Run a scan for bugs, code smells and security issues.")}</p>
                                         </div>
                                         <button
-                                            onClick={handleRunDeepAnalysis}
+                                            onClick={() => handleRunDeepAnalysis()}
                                             disabled={scanning}
                                             className="px-5 py-2.5 bg-white text-emerald-700 rounded-xl font-black text-xs uppercase tracking-widest hover:bg-emerald-50 transition shadow-xl disabled:opacity-70"
                                         >

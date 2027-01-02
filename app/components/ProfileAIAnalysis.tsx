@@ -36,7 +36,8 @@ interface Analysis {
         level: string;
         summary: string;
     };
-    scores: Record<string, number>;
+    /** Null when the AI did not give this score. */
+    scores: Record<string, number | null>;
     missing: string;
     plan: string;
 }
@@ -51,7 +52,8 @@ const ProfileAIAnalysis = ({ analysis }: { analysis: Analysis | null }) => {
     // unexpected empty scores handling
     if (entries.length === 0) return null;
 
-    const weakest = entries.reduce((a, b) => (a[1] < b[1] ? a : b));
+    const known = entries.filter((entry): entry is [string, number] => entry[1] !== null);
+    const weakest = known.length > 1 ? known.reduce((a, b) => (a[1] < b[1] ? a : b))[0] : null;
 
     return (
         <div className="space-y-12 animate-in fade-in duration-700">
@@ -75,7 +77,7 @@ const ProfileAIAnalysis = ({ analysis }: { analysis: Analysis | null }) => {
 
                 <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                     {entries.map(([k, v]) => {
-                        const isWeakest = k === weakest[0];
+                        const isWeakest = k === weakest;
 
                         return (
                             <div
@@ -89,7 +91,7 @@ const ProfileAIAnalysis = ({ analysis }: { analysis: Analysis | null }) => {
                                     {LABELS[k]}
                                 </p>
 
-                                <p className="text-3xl font-black mt-2">{v}/10</p>
+                                <p className="text-3xl font-black mt-2">{v === null ? "–" : `${v}/10`}</p>
 
                                 {isWeakest && (
                                     <p className="mt-2 text-[10px] uppercase font-bold text-red-400 tracking-wider">
@@ -103,7 +105,7 @@ const ProfileAIAnalysis = ({ analysis }: { analysis: Analysis | null }) => {
             </section>
 
             {/* ================= RADAR ================= */}
-            <section className="p-8 rounded-3xl border bg-gradient-to-b from-slate-900 to-black border-slate-700">
+            {known.length === entries.length && <section className="p-8 rounded-3xl border bg-gradient-to-b from-slate-900 to-black border-slate-700">
                 <h2 className="text-xl font-bold mb-8 text-indigo-400">
                     🕸️ Skill Distribution Overview
                 </h2>
@@ -167,7 +169,7 @@ const ProfileAIAnalysis = ({ analysis }: { analysis: Analysis | null }) => {
                         }}
                     />
                 </div>
-            </section>
+            </section>}
 
             {/* ================= GAPS ================= */}
             <Section title="⚠️ Critical Gaps">

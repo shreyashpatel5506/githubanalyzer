@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+
 export const siteTitle = "ClarityCode | GitHub Bug Scanner & AI README Generator";
 
 export const siteDescription =
@@ -29,3 +31,17 @@ export function getSiteUrl(): string {
 
   return envSiteUrl.replace(/\/$/, "");
 }
+
+/** Title, description, address and share text of one public page. Without this, a page would say that it is the home page. */
+export function pageMetadata({ title, description, path, article }: { title: string; description: string; path: string; article?: boolean }): Metadata {
+  return {
+    title,
+    description,
+    alternates: { canonical: path },
+    openGraph: { title, description, url: path, siteName: "ClarityCode", type: article ? "article" : "website", locale: "en_US", images: ["/opengraph-image"] },
+    twitter: { card: "summary_large_image", title, description, images: ["/opengraph-image"] },
+  };
+}
+
+/** For pages that only the signed-in person can use. */
+export const privateMetadata = (title: string): Metadata => ({ title, robots: { index: false, follow: false } });

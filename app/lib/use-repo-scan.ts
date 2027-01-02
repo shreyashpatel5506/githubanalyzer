@@ -58,16 +58,21 @@ export function useRepoScan(owner: string, repo: string, onCompleted: () => Prom
     }, []);
 
     /** Returns true when the plan does not allow the scan. */
-    const start = useCallback(async (): Promise<boolean> => {
+    const start = useCallback(async (options: { branch?: string; mode?: "changes" } = {}): Promise<boolean> => {
         setScanning(true);
         setStatus("Starting scan...");
         try {
             const res = await fetch("/api/scan/enqueue", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ repoFullName: `${owner}/${repo}` }),
+                body: JSON.stringify({ repoFullName: `${owner}/${repo}`, ...options }),
             });
             const data = await res.json();
+            if (res.ok && data.unchanged) {
+                setStatus(data.message);
+                setScanning(false);
+                return false;
+            }
             if (res.ok) {
                 follow(data.scanId);
                 return false;

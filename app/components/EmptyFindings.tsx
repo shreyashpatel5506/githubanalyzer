@@ -1,3 +1,4 @@
+import { describeCoverage, type ScanCoverage } from "@/app/lib/scanner/coverage";
 import { AlertTriangle, CheckCircle2, ScanSearch } from "lucide-react";
 
 interface EmptyFindingsProps {
@@ -5,16 +6,17 @@ interface EmptyFindingsProps {
     what: string;
     error: string | null;
     scannedAt: string | null;
+    coverage: ScanCoverage | null;
     onScan: () => void;
     onRetry: () => void;
 }
 
 /** Tells apart three empty lists: could not load, not scanned yet, and scanned without findings. */
-export default function EmptyFindings({ what, error, scannedAt, onScan, onRetry }: EmptyFindingsProps) {
+export default function EmptyFindings({ what, error, scannedAt, coverage, onScan, onRetry }: EmptyFindingsProps) {
     const [Icon, iconColor, title, text, action, onAction] = error
         ? [AlertTriangle, "text-red-500", "Could not load results", error, "Try Again", onRetry] as const
         : scannedAt
-            ? [CheckCircle2, "text-emerald-500", `No ${what} found`, `The scan on ${new Date(scannedAt).toLocaleDateString()} found no ${what}.`, "Scan Again", onScan] as const
+            ? [CheckCircle2, "text-emerald-500", `No ${what} found`, `The scan on ${new Date(scannedAt).toLocaleDateString()} found no ${what} in the files it read. This does not prove that there are none. ${coverage ? describeCoverage(coverage) : ""}`, "Scan Again", onScan] as const
             : [ScanSearch, "text-gray-400", "No Scan Results Yet", `Run a scan to check your repository for ${what}.`, "Scan Now", onScan] as const;
 
     return (

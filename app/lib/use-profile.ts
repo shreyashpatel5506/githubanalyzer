@@ -13,6 +13,7 @@ export type ProfileData = {
         repo_scan: LimitUsage;
         profile_scan: LimitUsage;
         readme_generation: LimitUsage;
+        pull_requests: LimitUsage;
         eslint_analysis: LimitUsage;
         code_smell_scan: LimitUsage;
         bug_detection_usage: LimitUsage;

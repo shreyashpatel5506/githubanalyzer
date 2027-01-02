@@ -2,31 +2,31 @@ import React from 'react';
 import Link from 'next/link';
 import Layout from '@/app/components/Layout';
 import { PLAN_LIMITS, PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, formatPrice, type PlanKey } from '@/app/lib/plans';
+import { getScanLimits } from '@/app/lib/scanner/scanConfig';
 import { Check, X, Infinity, Shield, Zap, Github } from 'lucide-react';
 
-type PlanLimits = (typeof PLAN_LIMITS)[PlanKey];
+/** Only what people can use in the app, with the limits and prices the server enforces. */
+const plans = (Object.keys(PLAN_LIMITS) as PlanKey[]).map((key) => ({ key, limits: PLAN_LIMITS[key], scan: getScanLimits(key) }));
+type Plan = (typeof plans)[number];
 
-const FEATURE_LABELS: Record<keyof PlanLimits, string> = {
-    repo_scan: 'Repository Scans',
-    profile_scan: 'Profile Scans',
-    readme_generation: 'README Generation',
-    eslint_analysis: 'ESLint Analysis',
-    deep_code_smell_scan: 'Deep Code Smell Scans',
-    bug_detection: 'Bug Detection',
-    security_scan: 'Security Scans',
-    scan_history: 'Scan History',
-    pr_publish: 'PR Publishing',
-};
+const ROWS: Array<[string, (plan: Plan) => number | boolean | string]> = [
+    ['Repository scans a month', ({ limits }) => limits.repo_scan],
+    ['Files per scan, at most', ({ scan }) => scan.maxFiles],
+    ['Largest file that is scanned', ({ scan }) => `${scan.maxFileSize / 1024} KB`],
+    ['Code smell results', () => true],
+    ['Bug results', ({ limits }) => limits.bug_detection],
+    ['Security results', ({ limits }) => limits.security_scan],
+    ['Fix pull requests, checked by you', ({ limits }) => limits.pr_publish],
+    ['README generations a month', ({ limits }) => limits.readme_generation],
+    ['Full scan history', ({ limits }) => limits.scan_history],
+];
 
-/** Same limits and prices the server enforces, so this page cannot drift from them. */
-const plans = (Object.keys(PLAN_LIMITS) as PlanKey[]).map((key) => ({ key, limits: PLAN_LIMITS[key] }));
-
-const formatValue = (value: number | boolean) => {
+const formatValue = (value: number | boolean | string) => {
     if (typeof value === 'boolean') {
-        return value ? <Check className="mx-auto h-5 w-5 text-green-500" /> : <X className="mx-auto h-5 w-5 text-zinc-300" />;
+        return value ? <Check aria-label="Included" className="mx-auto h-5 w-5 text-green-500" /> : <X aria-label="Not included" className="mx-auto h-5 w-5 text-zinc-300" />;
     }
     if (value === -1) {
-        return <Infinity className="mx-auto h-5 w-5 text-blue-500" />;
+        return <Infinity aria-label="Unlimited" className="mx-auto h-5 w-5 text-blue-500" />;
     }
     return <span className="font-medium text-zinc-900 dark:text-zinc-100">{value}</span>;
 };
@@ -48,18 +48,15 @@ export default function PlansPage() {
                 {/* Plans Grid */}
                 <div className="mt-16 grid grid-cols-1 gap-8 md:grid-cols-3 md:items-center">
                     {plans.map((plan) => {
-                        const isProPlus = plan.key === 'pro_plus';
+                        const isPro = plan.key === 'pro';
                         return (
                             <div
                                 key={plan.key}
-                                className={`relative flex flex-col rounded-2xl border bg-white p-8 shadow-sm dark:bg-zinc-900 ${isProPlus
-                                        ? 'border-indigo-600 ring-2 ring-indigo-600 md:scale-110 z-10 shadow-2xl'
-                                        : 'border-zinc-200 dark:border-zinc-800'
-                                    }`}
+                                className={`relative flex flex-col rounded-2xl border bg-white p-8 shadow-sm dark:bg-zinc-900 ${isPro ? 'border-emerald-600' : 'border-zinc-200 dark:border-zinc-800'}`}
                             >
                                 {plan.key === 'pro' && (
                                     <div className="absolute -top-5 left-0 right-0 mx-auto w-32 rounded-full bg-emerald-600 px-3 py-1 text-center text-sm font-medium text-white shadow-md">
-                                        Most Popular
+                                        Recommended
                                     </div>
                                 )}
                                 <h3 className="text-xl font-semibold capitalize text-zinc-900 dark:text-zinc-100">
@@ -84,20 +81,20 @@ export default function PlansPage() {
                                     <li className="flex items-center gap-3">
                                         <Shield className="h-5 w-5 shrink-0 text-zinc-500" />
                                         <span className="text-sm text-zinc-600 dark:text-zinc-300">
-                                            {plan.limits.security_scan ? 'Security Scanning' : 'No Security Scanning'}
+                                            {plan.limits.security_scan ? 'Bug and security results' : 'Code smell results only'}
                                         </span>
                                     </li>
                                     <li className="flex items-center gap-3">
                                         <Zap className="h-5 w-5 shrink-0 text-zinc-500" />
                                         <span className="text-sm text-zinc-600 dark:text-zinc-300">
-                                            {plan.limits.eslint_analysis === -1 ? 'Unlimited' : plan.limits.eslint_analysis} ESLint Analysis
+                                            {plan.limits.pr_publish ? 'Fix pull requests' : 'No fix pull requests'}
                                         </span>
                                     </li>
                                 </ul>
                                 <Link
                                     href="/pricing"
-                                    className={`w-full rounded-lg px-4 py-2.5 text-center text-sm font-semibold shadow-sm transition-colors ${isProPlus
-                                            ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                                    className={`w-full rounded-lg px-4 py-2.5 text-center text-sm font-semibold shadow-sm transition-colors ${isPro
+                                            ? 'bg-emerald-700 text-white hover:bg-emerald-800'
                                             : 'bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200'
                                         }`}
                                 >
@@ -126,15 +123,11 @@ export default function PlansPage() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                                {(Object.keys(FEATURE_LABELS) as Array<keyof PlanLimits>).map((featureKey) => (
-                                    <tr key={featureKey} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
-                                        <td className="p-4 font-medium text-zinc-700 dark:text-zinc-300">
-                                            {FEATURE_LABELS[featureKey]}
-                                        </td>
+                                {ROWS.map(([label, valueOf]) => (
+                                    <tr key={label} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/50 transition-colors">
+                                        <td className="p-4 font-medium text-zinc-700 dark:text-zinc-300">{label}</td>
                                         {plans.map((plan) => (
-                                            <td key={`${plan.key}-${featureKey}`} className="p-4 text-center">
-                                                {formatValue(plan.limits[featureKey])}
-                                            </td>
+                                            <td key={plan.key} className="p-4 text-center">{formatValue(valueOf(plan))}</td>
                                         ))}
                                     </tr>
                                 ))}

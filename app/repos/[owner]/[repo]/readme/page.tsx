@@ -20,6 +20,9 @@ export default function ReadmePage() {
     const [generating, setGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
     const [creatingPR, setCreatingPR] = useState(false);
+    const [problem, setProblem] = useState<string | null>(null);
+    /** The pull request for the text that is shown now. */
+    const [prUrl, setPrUrl] = useState<string | null>(null);
     const [showUpgrade, setShowUpgrade] = useState(false);
 
     const fetchReadme = async () => {
@@ -42,6 +45,7 @@ export default function ReadmePage() {
 
     const handleGenerate = async () => {
         setGenerating(true);
+        setProblem(null);
         try {
             const res = await fetch(`/api/readme/generate`, {
                 method: "POST",
@@ -56,11 +60,12 @@ export default function ReadmePage() {
             } else if (res.ok) {
                 setReadme(data.content);
                 setIsGenerated(true);
+                setPrUrl(null);
             } else {
-                alert(data.error || "Failed to generate README");
+                setProblem(data.error || "Failed to generate README");
             }
         } catch (err: unknown) {
-            alert(errorMessage(err));
+            setProblem(errorMessage(err));
         } finally {
             setGenerating(false);
         }
@@ -74,6 +79,7 @@ export default function ReadmePage() {
 
     const handleCreatePR = async () => {
         setCreatingPR(true);
+        setProblem(null);
         try {
             const res = await fetch(`/api/repos/${owner}/${repo}/pr/create`, {
                 method: "POST",
@@ -83,15 +89,15 @@ export default function ReadmePage() {
 
             const data = await res.json();
 
-            if (res.status === 403) {
+            if (data.code === "PLAN_REQUIRED") {
                 setShowUpgrade(true);
             } else if (res.ok) {
-                alert(`README PR created successfully! ${data.pr_url || ""}`);
+                setPrUrl(data.pr_url);
             } else {
-                alert(data.error || "Failed to create PR");
+                setProblem(data.error || "Failed to create PR");
             }
         } catch (err: unknown) {
-            alert(errorMessage(err));
+            setProblem(errorMessage(err));
         } finally {
             setCreatingPR(false);
         }
@@ -123,6 +129,8 @@ export default function ReadmePage() {
                         </button>
                     </div>
 
+                    {problem && <p role="alert" className="mb-6 rounded-lg border border-red-500/40 bg-red-500/10 p-4 text-red-200">{problem}</p>}
+
                     {loading ? (
                         <div className="text-center py-20 text-white">Loading...</div>
                     ) : !readme ? (
@@ -147,15 +155,21 @@ export default function ReadmePage() {
                                             {copied ? <Check size={16} className="text-green-400" /> : <Copy size={16} />}
                                             {copied ? "Copied!" : "Copy"}
                                         </button>
-                                        <button
-                                            onClick={handleCreatePR}
-                                            disabled={creatingPR || !isGenerated}
-                                            title={isGenerated ? undefined : "Generate a README first"}
-                                            className="flex items-center gap-2 bg-linear-to-r from-purple-500 to-pink-500 hover:shadow-lg text-white px-4 py-2 rounded-lg transition-all text-sm disabled:opacity-50"
-                                        >
-                                            <GitPullRequest size={16} />
-                                            {creatingPR ? "Creating PR..." : "Create PR"}
-                                        </button>
+                                        {prUrl ? (
+                                            <a href={prUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-lg transition-all text-sm">
+                                                <GitPullRequest size={16} /> View PR
+                                            </a>
+                                        ) : (
+                                            <button
+                                                onClick={handleCreatePR}
+                                                disabled={creatingPR || generating || !isGenerated}
+                                                title={isGenerated ? undefined : "Generate a README first"}
+                                                className="flex items-center gap-2 bg-linear-to-r from-purple-500 to-pink-500 hover:shadow-lg text-white px-4 py-2 rounded-lg transition-all text-sm disabled:opacity-50"
+                                            >
+                                                <GitPullRequest size={16} />
+                                                {creatingPR ? "Creating PR..." : "Create PR"}
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
 
@@ -171,7 +185,7 @@ export default function ReadmePage() {
                                 <h3 className="text-lg font-semibold text-blue-300 mb-3">📝 How to use</h3>
                                 <div className="space-y-2 text-sm text-gray-200">
                                     <p>1. <strong>Copy</strong> - Copy the README content to your clipboard</p>
-                                    <p>2. <strong>Create PR</strong> - Automatically create a pull request to add this README to your repository</p>
+                                    <p>2. <strong>Create PR</strong> - Open a pull request that adds this README, or replaces the one you have. Nothing changes until you merge it</p>
                                     <p>3. <strong>Regenerate</strong> - Generate a new version if you want different content</p>
                                 </div>
                             </div>

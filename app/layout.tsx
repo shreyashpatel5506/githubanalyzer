@@ -26,6 +26,7 @@ export const metadata: Metadata = {
   description: siteDescription,
   keywords: defaultSeoKeywords,
   authors: [{ name: "ClarityCode Team" }],
+  // The home page. Every other public page sets its own address with pageMetadata().
   alternates: {
     canonical: "/",
   },

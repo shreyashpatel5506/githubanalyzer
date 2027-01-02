@@ -1,5 +1,9 @@
 export type NormalizedFinding = {
   id: string;
+  /** Name of the scan rule. Empty for results of older scans. */
+  rule: string;
+  /** True when the scan saved which exact place this finding belongs to. */
+  traceable: boolean;
   fileName: string;
   line: number;
   severity: 'critical' | 'high' | 'medium' | 'low';
@@ -16,7 +20,7 @@ type FindingRow = {
 } | null | undefined;
 
 type SnapshotFinding = {
-  id?: string; fileName?: string; file_path?: string; line?: number | string; severity?: string;
+  id?: string; findingId?: string; fileSha?: string; fileName?: string; file_path?: string; line?: number | string; severity?: string;
   explanation?: string; message?: string; suggestedFix?: string; suggested_fix?: string;
 } | null;
 type SnapshotMetrics = { findings?: Record<string, unknown> } | null | undefined;
@@ -49,6 +53,8 @@ export function normalizeCodeSmellRow(row: FindingRow): NormalizedFinding {
   const rule = row?.rule_id ? ` (${row.rule_id})` : '';
   return {
     id: String(row?.id || crypto.randomUUID()),
+    rule: row?.rule_id || '',
+    traceable: false,
     fileName: row?.file_path || 'unknown',
     line: Number(row?.line || 1),
     severity: clampSeverity(row?.severity),
@@ -65,6 +71,8 @@ export function normalizeBugRow(row: FindingRow): NormalizedFinding {
   const severity = score >= 0.85 ? 'high' : score >= 0.6 ? 'medium' : 'low';
   return {
     id: String(row?.id || crypto.randomUUID()),
+    rule: '',
+    traceable: false,
     fileName: row?.file_path || 'unknown',
     line: Number(row?.line || 1),
     severity,
@@ -80,6 +88,8 @@ export function normalizeSecurityRow(row: FindingRow): NormalizedFinding {
   const issueType = row?.issue_type ? ` (${row.issue_type})` : '';
   return {
     id: String(row?.id || crypto.randomUUID()),
+    rule: row?.issue_type || '',
+    traceable: false,
     fileName: row?.file_path || 'unknown',
     line: Number(row?.line || 1),
     severity: clampSeverity(row?.severity),
@@ -106,7 +116,10 @@ export function findingsFromSnapshot(metrics: SnapshotMetrics, key: 'code_smells
   if (!Array.isArray(raw)) return [];
 
   return raw.map((f: SnapshotFinding, idx: number) => ({
-    id: String(f?.id || `snapshot-${key}-${idx}`),
+    // f.id is the rule, which several findings can share.
+    id: f?.findingId || `snapshot-${key}-${idx}`,
+    rule: f?.id || '',
+    traceable: Boolean(f?.findingId && f.fileSha),
     fileName: f?.fileName || f?.file_path || 'unknown',
     line: Number(f?.line || 1),
     severity: clampSeverity(f?.severity),
@@ -124,10 +137,12 @@ export function findingsFromSnapshot(metrics: SnapshotMetrics, key: 'code_smells
 export function addDetails(rows: NormalizedFinding[], stored: NormalizedFinding[]): NormalizedFinding[] {
   const unused = [...stored];
   return rows.map((row) => {
-    const index = unused.findIndex((item) =>
+    const exact = unused.findIndex((item) => item.id === row.id);
+    // Older scans did not save the ID, so their text and file have to match.
+    const index = exact !== -1 ? exact : unused.findIndex((item) =>
       item.explanation === row.explanation && (row.fileName === 'unknown' || item.fileName === row.fileName));
     if (index === -1) return row;
     const [match] = unused.splice(index, 1);
-    return { ...row, fileName: match.fileName, line: match.line, severity: match.severity, suggestedFix: match.suggestedFix };
+    return { ...row, rule: match.rule, traceable: exact !== -1 && match.traceable, fileName: match.fileName, line: match.line, severity: match.severity, suggestedFix: match.suggestedFix };
   });
 }

@@ -1,30 +1,35 @@
 "use client";
 
-import React, { Suspense, useCallback, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import Layout from "../components/Layout";
 import PaymentModal from "../components/PaymentModal";
 import { Card, CardContent } from "../components/Card";
 import { CheckCircle2, Crown, ShieldCheck, Sparkles, Zap } from "lucide-react";
-import { PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, canBuyPlan, formatPrice, planRank, type PlanKey } from "@/app/lib/plans";
+import { getScanLimits } from "@/app/lib/scanner/scanConfig";
+import { PLAN_LIMITS, PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, canBuyPlan, formatPrice, isPaidPlan, planRank, type PlanKey } from "@/app/lib/plans";
 import { PAYMENT_MESSAGES, blocksCheckout, usePaymentConfirmation } from "@/app/lib/use-payment-confirmation";
+import { safeNextPath } from "@/app/lib/app-url";
 import { useProfile } from "@/app/lib/use-profile";
+
+const filesPerScan = (plan: PlanKey) => `Up to ${getScanLimits(plan).maxFiles} files per scan`;
 
 const plans = [
     {
         key: "free",
         subtitle: "Start exploring repository intelligence",
-        features: ["5 repo scans", "1 profile scan", "3 README generations", "Basic dashboard insights"],
+        features: [`${PLAN_LIMITS.free.repo_scan} repo scans a month`, `${PLAN_LIMITS.free.readme_generation} README generations a month`, "Code smell results", filesPerScan("free")],
     },
     {
         key: "pro",
         subtitle: "Best for active solo builders",
-        features: ["Unlimited repo scans", "20 profile scans", "Bug + security detection", "Advanced AI recommendations"],
+        features: ["Unlimited repo scans", "Bug and security results", "Fix pull requests that you check first", `${PLAN_LIMITS.pro.readme_generation} README generations a month`, "Full scan history", filesPerScan("pro")],
     },
     {
         key: "pro_plus",
-        subtitle: "For teams and power users",
-        features: ["Everything unlimited", "Largest repository scans", "Auto PR publishing", "Premium support"],
+        subtitle: "For larger repositories",
+        features: ["Everything in Pro", "Unlimited README generations", filesPerScan("pro_plus")],
     },
 ] as const;
 
@@ -55,11 +60,26 @@ function PricingPageContent() {
     const { phase, confirm } = usePaymentConfirmation(searchParams.get("order"));
     const currentPlan = profile?.plan ?? null;
     const isGuest = status === "guest";
+    // Where the person was when they needed a plan. Only a path inside this app.
+    const wanted = searchParams.get("next");
+    const returnTo = wanted ? safeNextPath(wanted) : null;
+    const signIn = (path: string) => `/api/auth/github/start?next=${encodeURIComponent(path)}`;
+    const here = `/pricing${returnTo ? `?${new URLSearchParams({ ...(isPaidPlan(searchParams.get("plan")) && { plan: searchParams.get("plan")! }), next: returnTo })}` : ""}`;
 
     // The URL never proves a payment: success is shown only after the server confirms it.
     const paymentBanner = phase !== "idle"
         ? PAYMENT_MESSAGES[phase]
         : RETURN_MESSAGES[searchParams.get("payment") || ""] ?? null;
+
+    // Someone who pressed "Get Pro" elsewhere does not have to choose again. Nothing is ordered until they pay.
+    const asked = searchParams.get("plan");
+    const opened = useRef(false);
+    const endsAt = profile?.planEndsAt ?? null;
+    useEffect(() => {
+        if (opened.current || !currentPlan || !isPaidPlan(asked) || !canBuyPlan({ plan: currentPlan, endsAt }, asked)) return;
+        const timer = setTimeout(() => { opened.current = true; setSelectedPlan(asked); }, 0);
+        return () => clearTimeout(timer);
+    }, [asked, currentPlan, endsAt]);
 
     const closeModal = useCallback(() => setSelectedPlan(null), []);
 
@@ -71,10 +91,10 @@ function PricingPageContent() {
                     Pricing
                 </div>
                 <h1 className="text-4xl md:text-5xl font-black text-gray-900 dark:text-white tracking-tight">
-                    Pick the plan that matches your coding velocity
+                    Choose the plan that fits your repositories
                 </h1>
                 <p className="text-gray-500 dark:text-gray-400 mt-4 text-lg">
-                    Same clean workflow. More depth, automation, and insights as you scale.
+                    Start with Free. Pay when you want bug and security results, or fix pull requests.
                 </p>
 
                 <p className="text-sm text-gray-500 dark:text-gray-400 mt-2">
@@ -89,8 +109,11 @@ function PricingPageContent() {
                         {paymentBanner.text}
                     </div>
                 )}
+                {returnTo && (phase === "active" || phase === "already_active") && (
+                    <Link href={returnTo} className="mt-4 mx-auto w-fit block rounded-lg bg-emerald-700 hover:bg-emerald-800 px-4 py-2 text-sm font-bold text-white">Go back to where you were</Link>
+                )}
                 {phase === "signed_out" && (
-                    <a href="/api/auth/github/start?next=/pricing" className="block mt-3 text-sm font-bold text-emerald-600 dark:text-emerald-400 underline">
+                    <a href={signIn(here)} className="block mt-3 text-sm font-bold text-emerald-600 dark:text-emerald-400 underline">
                         Sign in with GitHub
                     </a>
                 )}
@@ -117,7 +140,7 @@ function PricingPageContent() {
                         >
                             {isPopular && (
                                 <div className="absolute top-0 right-0 m-4 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-500 text-white">
-                                    Most Popular
+                                    Recommended
                                 </div>
                             )}
                             <CardContent className="pt-8 pb-6 space-y-5">
@@ -143,7 +166,7 @@ function PricingPageContent() {
                                 </div>
 
                                 {isGuest ? (
-                                    <a href={`/api/auth/github/start?next=${plan.key === "free" ? "/repos" : "/pricing"}`} className={buttonClass}>
+                                    <a href={signIn(plan.key === "free" ? "/repos" : here)} className={buttonClass}>
                                         {plan.key === "free" ? "Start for Free" : `Sign in to choose ${PLAN_NAMES[plan.key]}`}
                                     </a>
                                 ) : (
@@ -161,7 +184,7 @@ function PricingPageContent() {
             </div>
 
             {selectedPlan && (
-                <PaymentModal onClose={closeModal} planKey={selectedPlan} renewing={selectedPlan === currentPlan} phase={phase} onApproved={confirm} />
+                <PaymentModal onClose={closeModal} planKey={selectedPlan} renewing={selectedPlan === currentPlan} endsAt={profile?.planEndsAt ?? null} currentPlan={currentPlan} returnTo={returnTo} phase={phase} onApproved={confirm} />
             )}
         </div>
     );

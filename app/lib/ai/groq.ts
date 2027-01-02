@@ -1,5 +1,5 @@
 import Groq from "groq-sdk";
-import { GROQ_MODEL } from "./models";
+import { AI_CLIENT, GROQ_MODEL } from "./models";
 import { errorMessage, httpStatus } from "../errors";
 
 const keys = [
@@ -19,7 +19,7 @@ export const getGroqClient = () => {
     if (!apiKey) {
         throw new Error("No Groq API keys available.");
     }
-    return new Groq({ apiKey });
+    return new Groq({ apiKey, ...AI_CLIENT });
 };
 
 export const rotateKey = () => {

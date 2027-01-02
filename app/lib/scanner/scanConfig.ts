@@ -1,3 +1,6 @@
+/** Change this with every change to the rules. Results of different rules are not compared with each other. */
+export const RULES_VERSION = '2027-01-02';
+
 export const SCAN_CONFIG = {
   MAX_FILES: 150,
   MAX_FILE_SIZE_BYTES: 200 * 1024, // 200 KB

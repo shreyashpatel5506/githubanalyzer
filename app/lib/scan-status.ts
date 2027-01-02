@@ -13,13 +13,14 @@ export async function failScan(supabase: SupabaseClient, scanId: string, message
     const { data, error } = await supabase.from('repo_scans')
         .update({ status: 'failed', error_message: message })
         .eq('id', scanId).in('status', UNFINISHED)
-        .select('requested_by_user_id, created_at');
+        .select('requested_by_user_id, created_at, source');
     if (error) throw new Error(`Scan update failed: ${error.message}`);
 
     for (const scan of data) {
         // Last month's credit is already gone with last month's counter.
         const thisMonth = new Date(scan.created_at) >= new Date(currentPeriod().period_start);
-        if (scan.requested_by_user_id && thisMonth) await giveBack(supabase, scan.requested_by_user_id, 'repo_scans');
+        // Scans of the Review Agent have their own limit and never used one.
+        if (scan.requested_by_user_id && thisMonth && scan.source !== 'agent') await giveBack(supabase, scan.requested_by_user_id, 'repo_scans');
     }
 }
 

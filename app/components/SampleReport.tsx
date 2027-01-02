@@ -15,7 +15,7 @@ const SAMPLE_BUGS = [
         fix: "Log, wrap, or rethrow the error with meaningful context.",
     },
     {
-        severity: "medium",
+        severity: "low",
         file: "src/jobs/send-reminders.ts",
         line: 23,
         message: "Await inside loop can cause serial execution and timeout risk.",

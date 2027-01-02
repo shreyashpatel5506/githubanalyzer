@@ -105,13 +105,17 @@ ${repos
         /* ------------------ HELPERS ------------------ */
 
         const scoreBlock = extractSection(analysisText, "Health Scores");
-        // Keeps every score between 4 and 9, as the product intends.
-        const score = (label: string, fallback: number) =>
-            Math.min(9, Math.max(4, extractScore(scoreBlock, label) ?? fallback));
+        // Keeps every score between 4 and 9, as the product intends. A score the AI did not give stays empty.
+        const score = (label: string) => {
+            const value = extractScore(scoreBlock, label);
+            return value === null ? null : Math.min(9, Math.max(4, value));
+        };
 
         /* ------------------ BUILD RESPONSE ------------------ */
 
         const verdictRaw = extractSection(analysisText, "Overall Verdict");
+
+        if (!verdictRaw.trim()) throw new Error("The AI answer has no verdict");
 
         const levelMatch = verdictRaw.match(
             /(Beginner|Junior|Intermediate|Strong|Hire-Ready)/i
@@ -123,12 +127,12 @@ ${repos
                 summary: verdictRaw,
             },
             scores: {
-                consistency: score("Consistency", 6),
-                projectQuality: score("Project Quality", 6),
-                openSource: score("Open Source", 5),
-                documentation: score("Documentation", 5),
-                branding: score("Personal Branding", 5),
-                hiringReadiness: score("Hiring Readiness", 6),
+                consistency: score("Consistency"),
+                projectQuality: score("Project Quality"),
+                openSource: score("Open Source"),
+                documentation: score("Documentation"),
+                branding: score("Personal Branding"),
+                hiringReadiness: score("Hiring Readiness"),
             },
             missing: extractSection(analysisText, "What Is Missing"),
             plan: extractSection(analysisText, "30-Day Improvement Plan"),

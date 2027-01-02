@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/app/lib/supabase'
-import { errorStatus, runWithLimit } from '@/app/lib/billing'
+import { PlanLimitError, errorStatus, hasFeatureAccess, runWithLimit } from '@/app/lib/billing'
 import { resolveUserPlan } from '@/app/lib/entitlements'
 import { upsertRepository } from '@/app/lib/repository'
 import { runAI } from '@/app/lib/ai-client'
 import { getSessionUser } from '@/app/lib/auth-server'
 import { getOctokitForCurrentUser } from '@/app/lib/github-server'
-import { createReadmePullRequest } from '@/app/lib/delivery/githubAutomation'
+import { publishReadme } from '@/app/lib/fix/operations'
 
 type GitTreeItem = {
     type?: string
@@ -57,6 +57,7 @@ export async function POST(req: Request) {
         }
 
         const plan = await resolveUserPlan(userId, supabase)
+        if (autoCreatePr && !hasFeatureAccess(plan, 'pr_publish')) throw new PlanLimitError('Upgrade to PRO to create pull requests')
 
         // Upsert repository
         const repoId = await upsertRepository(repoOwner, repoName, github.token)
@@ -134,14 +135,7 @@ Instructions:
 
         let prUrl: string | null = null
         if (autoCreatePr) {
-            const created = await createReadmePullRequest({
-                octokit: github.octokit,
-                owner: repoOwner,
-                repo: repoName,
-                readmeContent,
-                body: 'Automated README generated from repository intelligence signals.',
-            })
-            prUrl = created.prUrl
+            prUrl = (await publishReadme(supabase, github.octokit, { userId, plan }, { owner: repoOwner, repo: repoName }, repoId, readmeContent)).prUrl
         }
 
         return NextResponse.json({

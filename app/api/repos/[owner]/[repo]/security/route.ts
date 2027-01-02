@@ -4,6 +4,7 @@ import { createAdminClient } from '@/app/lib/supabase';
 import { hasFeatureAccess } from '@/app/lib/billing';
 import { resolveUserPlan } from '@/app/lib/entitlements';
 import { addDetails, findingsFromSnapshot, normalizeSecurityRow, sortBySeverity } from '@/app/lib/repo-analysis';
+import { withFixState } from '@/app/lib/fix/findings';
 import { getSessionUser } from '@/app/lib/auth-server';
 
 export async function GET(
@@ -40,7 +41,10 @@ export async function GET(
         const stored = findingsFromSnapshot(scan.metrics, 'security_issues');
         const issues = rows.length > 0 ? addDetails(rows.map(normalizeSecurityRow), stored) : stored;
 
-        return NextResponse.json({ issues: sortBySeverity(issues), scannedBranch: scan.branch, scannedAt: scan.scannedAt });
+        return NextResponse.json({
+            issues: await withFixState(supabase, userId, scan, 'security', sortBySeverity(issues)),
+            scanId: scan.scanId, scannedBranch: scan.branch, scannedAt: scan.scannedAt, coverage: scan.coverage,
+        });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Security fetch error:', error);

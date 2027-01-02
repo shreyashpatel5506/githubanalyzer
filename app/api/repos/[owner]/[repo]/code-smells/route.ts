@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getLatestScan } from '@/app/lib/latest-scan';
 import { createAdminClient } from '@/app/lib/supabase';
 import { addDetails, findingsFromSnapshot, normalizeCodeSmellRow, sortBySeverity } from '@/app/lib/repo-analysis';
+import { withFixState } from '@/app/lib/fix/findings';
 import { getSessionUser } from '@/app/lib/auth-server';
 
 export async function GET(
@@ -31,7 +32,10 @@ export async function GET(
         const stored = findingsFromSnapshot(scan.metrics, 'code_smells');
         const smells = rows.length > 0 ? addDetails(rows.map(normalizeCodeSmellRow), stored) : stored;
 
-        return NextResponse.json({ smells: sortBySeverity(smells), scannedBranch: scan.branch, scannedAt: scan.scannedAt });
+        return NextResponse.json({
+            smells: await withFixState(supabase, userId, scan, 'code-smell', sortBySeverity(smells)),
+            scanId: scan.scanId, scannedBranch: scan.branch, scannedAt: scan.scannedAt, coverage: scan.coverage,
+        });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Code smells fetch error:', error);

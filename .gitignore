@@ -55,16 +55,9 @@ next-env.d.ts
 /PAYPAL_SETUP_GUIDE.md
 /QA_TEST_REPORT.md
 
-# Tests
-/tests/
-/playwright.config.ts
-/vitest.config.mts
+# Test results. The tests themselves hold no secrets and belong in Git.
 /test-results/
 /playwright-report/
-
-# Local recovery tool
-/scripts/reconcile-paypal.mjs
-/scripts/ts-loader.mjs
 
 # Secrets
 .env

@@ -144,10 +144,10 @@ export async function sendWelcomeEmail(email, name) {
                   <p>Hi ${name ? `${name}` : 'there'},</p>
                   <p>Your account is now active! Here's what you can do:</p>
                   <div class="feature-list">
-                    <div class="feature-item">✅ Unlimited profile scans on Pro Plus</div>
-                    <div class="feature-item">✅ 20 profile scans on Pro plan</div>
-                    <div class="feature-item">✅ Detailed AI-powered insights</div>
-                    <div class="feature-item">✅ Repository analysis & suggestions</div>
+                    <div class="feature-item">✅ 5 repository scans a month on Free</div>
+                    <div class="feature-item">✅ Unlimited repository scans on Pro and Pro Plus</div>
+                    <div class="feature-item">✅ Bug results, security results and fix pull requests on Pro and Pro Plus</div>
+                    <div class="feature-item">✅ AI README drafts on every plan</div>
                   </div>
                   <center>
                     <a href="${(process.env.NEXT_PUBLIC_APP_URL || '').replace(/\/$/, '')}/dashboard" class="cta-button">Go to Dashboard</a>

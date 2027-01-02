@@ -4,6 +4,7 @@ import { createAdminClient } from '@/app/lib/supabase';
 import { hasFeatureAccess } from '@/app/lib/billing';
 import { resolveUserPlan } from '@/app/lib/entitlements';
 import { addDetails, findingsFromSnapshot, normalizeBugRow, sortBySeverity } from '@/app/lib/repo-analysis';
+import { withFixState } from '@/app/lib/fix/findings';
 import { getSessionUser } from '@/app/lib/auth-server';
 
 export async function GET(
@@ -40,7 +41,10 @@ export async function GET(
         const stored = findingsFromSnapshot(scan.metrics, 'bugs');
         const bugs = rows.length > 0 ? addDetails(rows.map(normalizeBugRow), stored) : stored;
 
-        return NextResponse.json({ bugs: sortBySeverity(bugs), scannedBranch: scan.branch, scannedAt: scan.scannedAt });
+        return NextResponse.json({
+            bugs: await withFixState(supabase, userId, scan, 'bug', sortBySeverity(bugs)),
+            scanId: scan.scanId, scannedBranch: scan.branch, scannedAt: scan.scannedAt, coverage: scan.coverage,
+        });
     } catch (error: unknown) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Bugs fetch error:', error);

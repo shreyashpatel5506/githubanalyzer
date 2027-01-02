@@ -1,7 +1,7 @@
 import Groq from "groq-sdk";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import OpenAI from "openai";
-import { GEMINI_MODEL, GROQ_MODEL } from "./ai/models";
+import { AI_CLIENT, GEMINI_MODEL, GROQ_MODEL } from "./ai/models";
 import { errorMessage, httpStatus } from "./errors";
 
 // --- PROVIDERS ---
@@ -24,7 +24,7 @@ async function callGroq(prompt: string, { complete }: Options) {
     let lastError: unknown;
     for (const apiKey of groqKeys()) {
         try {
-            const completion = await new Groq({ apiKey }).chat.completions.create({
+            const completion = await new Groq({ apiKey, ...AI_CLIENT }).chat.completions.create({
                 messages: [{ role: "user", content: prompt }],
                 model: GROQ_MODEL,
             });
@@ -51,7 +51,7 @@ async function callGemini(prompt: string, { complete }: Options) {
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
     const model = genAI.getGenerativeModel({
         model: GEMINI_MODEL,
-    });
+    }, { timeout: AI_CLIENT.timeout });
 
     const result = await model.generateContent(prompt);
     const response = await result.response;
@@ -64,7 +64,7 @@ async function callGemini(prompt: string, { complete }: Options) {
 
 // 3. OPENAI
 async function callOpenAI(prompt: string, apiKey: string, { complete }: Options) {
-    const client = new OpenAI({ apiKey });
+    const client = new OpenAI({ apiKey, ...AI_CLIENT });
 
     const res = await client.chat.completions.create({
         model: "gpt-4o-mini",

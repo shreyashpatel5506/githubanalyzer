@@ -23,6 +23,8 @@ import { Repository } from "@/types/repo";
 import { Card, CardContent } from "@/app/components/Card";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
 import { errorMessage } from "@/app/lib/errors";
+import type { ActiveRepo } from "@/app/lib/review/active";
+import { count, muted, panel, primary, secondary, shortSha, strong, when } from "@/app/components/review/ui";
 
 export default function ReposPage() {
     const { isSignedIn, isLoaded } = useSessionAuth();
@@ -31,6 +33,7 @@ export default function ReposPage() {
     const [loading, setLoading] = useState(true);
     const [filter, setFilter] = useState<"all" | "scanned" | "unscanned">("all");
     const [scanning, setScanning] = useState<string | null>(null);
+    const [active, setActive] = useState<ActiveRepo[]>([]);
     const [searchTerm, setSearchTerm] = useState("");
     const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -66,28 +69,28 @@ export default function ReposPage() {
     useEffect(() => {
         if (isSignedIn) {
             loadRepos();
+            // The list below still works without this part.
+            fetch("/api/reviews?active=1", { cache: "no-store" }).then((res) => (res.ok ? res.json() : { active: [] }))
+                .then((data) => setActive(data.active)).catch(() => undefined);
         }
     }, [isSignedIn, loadRepos]);
 
     const handleDeepAnalysis = async (repoFullName: string, owner: string, repo: string) => {
         setScanning(repoFullName);
+        setLoadError(null);
         try {
             const res = await fetch("/api/scan/enqueue", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ repoFullName }),
             });
-
-            const data = await res.json();
-
-            if (res.ok) {
-                // That page follows the scan and shows the results.
-                router.push(`/repos/${owner}/${repo}/deep-analysis`);
-            } else {
-                alert(`Error: ${data.error || "Failed to start analysis"}`);
-            }
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || "The analysis could not be started. Please try again.");
+            // That page follows the scan and shows the results.
+            router.push(`/repos/${owner}/${repo}/deep-analysis`);
         } catch (err: unknown) {
-            alert(errorMessage(err, "An error occurred"));
+            setLoadError(errorMessage(err, "The analysis could not be started. Please try again."));
+            window.scrollTo(0, 0);
         } finally {
             setScanning(null);
         }
@@ -140,7 +143,7 @@ export default function ReposPage() {
                             Your Repositories
                         </h1>
                         <p className="text-gray-500 dark:text-gray-400">
-                            All repositories are synced automatically from your GitHub account
+                            Pick up a review, or choose another repository from your GitHub account.
                         </p>
                     </div>
                 </div>
@@ -151,6 +154,28 @@ export default function ReposPage() {
                             {loadError}
                         </CardContent>
                     </Card>
+                )}
+
+                {active.length > 0 && (
+                    <section aria-labelledby="active" className="space-y-3">
+                        <h2 id="active" className={`text-lg font-bold ${strong}`}>Your reviews</h2>
+                        <ul className={`${panel} divide-y divide-gray-200 dark:divide-gray-700`}>
+                            {active.map((repo) => (
+                                <li key={repo.href} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <Link href={repo.href} className={`font-semibold break-all hover:underline ${strong}`}>{repo.fullName}</Link>
+                                        <p className={muted}>
+                                            {repo.branch} at <span className="font-mono">{shortSha(repo.commitSha)}</span>, reviewed {when(repo.reviewedAt)}
+                                        </p>
+                                        <p className={muted}>
+                                            {repo.newFindings} new since the scan before, {repo.open} open, {count(repo.openPullRequests, "fix pull request")} open
+                                        </p>
+                                    </div>
+                                    <Link href={repo.href} className={repo.failed || repo.newFindings > 0 ? primary : secondary}>{repo.next}</Link>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
                 )}
 
                 {/* Filters and Search */}
@@ -200,12 +225,12 @@ export default function ReposPage() {
                                 <GitBranch className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
                             </div>
                             <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">
-                                {searchTerm ? "No matches found" : "Your code vault is empty"}
+                                {searchTerm ? "No matches found" : "No repositories yet"}
                             </h2>
                             <p className="text-gray-500 dark:text-gray-400 max-w-sm mb-8">
                                 {searchTerm
                                     ? `No repositories found matching "${searchTerm}"`
-                                    : "Connect your GitHub account to automatically analyze your repositories with AI insights."}
+                                    : "GitHub returned no repositories for your account. Create one on GitHub, or connect GitHub again in Plan & settings."}
                             </p>
                             {!searchTerm && (
                                 <p className="text-xs text-gray-400">No repositories were returned by the GitHub API yet.</p>
@@ -296,10 +321,10 @@ export default function ReposPage() {
                                     )}
 
                                     <div className="mt-auto space-y-3">
-                                        <div className="flex gap-2">
+                                        <div className="flex flex-wrap gap-2">
                                             <Link
                                                 href={`/repos/${repo.owner_username}/${repo.name}`}
-                                                className="flex-1 flex items-center justify-between px-4 py-2.5 bg-gray-900 dark:bg-white dark:text-gray-900 text-white rounded-xl text-sm font-bold group-hover:bg-emerald-600 dark:group-hover:bg-emerald-400 group-hover:text-white transition-all shadow-sm"
+                                                className="basis-full flex items-center justify-between px-4 py-2.5 bg-gray-900 dark:bg-white dark:text-gray-900 text-white rounded-xl text-sm font-bold group-hover:bg-emerald-600 dark:group-hover:bg-emerald-400 group-hover:text-white transition-all shadow-sm"
                                                 onClick={(e) => e.stopPropagation()}
                                             >
                                                 Open Repository
@@ -308,13 +333,20 @@ export default function ReposPage() {
                                             <button
                                                 onClick={(e) => {
                                                     e.stopPropagation();
-                                                    handleDeepAnalysis(repo.full_name, repo.owner_username, repo.name);
+                                                    void handleDeepAnalysis(repo.full_name, repo.owner_username, repo.name);
                                                 }}
                                                 disabled={scanning === repo.full_name}
-                                                className="flex-1 px-3 py-2.5 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 transition-all shadow-md shadow-emerald-500/20"
+                                                className="flex-1 px-3 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap border border-emerald-700 text-emerald-700 dark:border-emerald-400 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950 disabled:opacity-50 transition-colors"
                                             >
                                                 {scanning === repo.full_name ? "Starting..." : "Deep Analysis"}
                                             </button>
+                                            <Link
+                                                href={`/repos/${repo.owner_username}/${repo.name}/review`}
+                                                onClick={(e) => e.stopPropagation()}
+                                                className="flex-1 text-center px-3 py-2.5 bg-emerald-700 text-white rounded-xl text-sm font-bold hover:bg-emerald-800 transition-colors"
+                                            >
+                                                {repo.scanned ? "Review" : "First review"}
+                                            </Link>
                                         </div>
 
                                         <div className="flex items-center justify-between text-[10px] text-gray-400 dark:text-gray-500 px-1 pt-2">

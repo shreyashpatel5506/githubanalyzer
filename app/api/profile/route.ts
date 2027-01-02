@@ -43,6 +43,7 @@ export async function GET() {
                 repo_scan: { used: usage.repo_scans || 0, limit: limits.repo_scan },
                 profile_scan: { used: profileScans.count || 0, limit: limits.profile_scan },
                 readme_generation: { used: usage.readme_generations || 0, limit: limits.readme_generation },
+                pull_requests: { used: usage.pr_creations || 0, limit: limits.pr_publish ? -1 : 0 },
                 eslint_analysis: { used: usage.eslint_analyses || 0, limit: limits.eslint_analysis },
                 code_smell_scan: { used: usage.code_smell_scans || 0, limit: limits.deep_code_smell_scan },
                 bug_detection_usage: { used: usage.bug_detections || 0, limit: limits.deep_code_smell_scan },

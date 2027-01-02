@@ -1,26 +1,24 @@
 import type { Metadata } from "next";
+import JsonLd from "@/app/components/JsonLd";
+import { PLAN_NAMES, PLAN_PERIOD_DAYS, PLAN_PRICES, type PlanKey } from "@/app/lib/plans";
+import { getSiteUrl, pageMetadata, siteDescription } from "@/app/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Pricing",
-  description:
-    "Compare ClarityCode plans to unlock AI-powered repository scanning, bug detection, security insights, and advanced GitHub analysis.",
-  alternates: {
-    canonical: "/pricing",
-  },
-  openGraph: {
-    title: "ClarityCode Pricing",
-    description:
-      "Find the right plan for AI-powered GitHub repository and profile analysis.",
-    url: "/pricing",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "ClarityCode Pricing",
-    description:
-      "Choose a plan for AI-powered repository analysis and code quality insights.",
-  },
-};
+  path: "/pricing",
+  description: `Free code smell scans and README generation. Pro adds bug and security results and fix pull requests for $${PLAN_PRICES.pro} per ${PLAN_PERIOD_DAYS} days. No auto-renewal.`,
+});
 
 export default function PricingLayout({ children }: { children: React.ReactNode }) {
-  return children;
+  const url = `${getSiteUrl()}/pricing`;
+  return (
+    <>
+      <JsonLd data={{
+        "@context": "https://schema.org", "@type": "SoftwareApplication", name: "ClarityCode", description: siteDescription, url: getSiteUrl(),
+        applicationCategory: "DeveloperApplication", operatingSystem: "Web",
+        offers: (Object.keys(PLAN_PRICES) as PlanKey[]).map((key) => ({ "@type": "Offer", name: PLAN_NAMES[key], price: PLAN_PRICES[key], priceCurrency: "USD", url })),
+      }} />
+      {children}
+    </>
+  );
 }

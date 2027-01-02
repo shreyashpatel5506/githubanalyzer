@@ -108,12 +108,8 @@ export default function ProfilePage() {
                             <CardContent className="space-y-4">
                                 {[
                                     ["Repository Scans", data.limits.repo_scan],
-                                    ["Profile Scans", data.limits.profile_scan],
                                     ["README Generations", data.limits.readme_generation],
-                                    ["ESLint Analyses", data.limits.eslint_analysis],
-                                    ["Code Smell Scans", data.limits.code_smell_scan],
-                                    ["Bug Detection Runs", data.limits.bug_detection_usage],
-                                    ["Security Scans", data.limits.security_scan_usage],
+                                    ["Pull Requests", data.limits.pull_requests],
                                 ].map(([label, usage]) => {
                                     const value = usage as LimitUsage;
                                     return (
@@ -146,7 +142,7 @@ export default function ProfilePage() {
                                 {[
                                     ["Bug Detection", data.limits.bug_detection],
                                     ["Security Scanning", data.limits.security_scan],
-                                    ["Auto Publish PR", data.limits.pr_publish],
+                                    ["Fix Pull Requests", data.limits.pr_publish],
                                 ].map(([name, enabled]) => (
                                     <div key={name as string} className="rounded-lg border border-gray-200 dark:border-gray-700 p-3 flex items-center justify-between">
                                         <span className="text-gray-600 dark:text-gray-300">{name as string}</span>

@@ -3,6 +3,7 @@
 import { Sparkles, Menu, X, Github, ShieldCheck, Crown } from "lucide-react";
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useProfile } from "@/app/lib/use-profile";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
 
@@ -26,9 +27,14 @@ function PlanBadge({ tier }: { tier: string }) {
     return null;
 }
 
+const OTHER = [{ href: "/dashboard", name: "Dashboard" }, { href: "/history", name: "History" }, { href: "/pricing", name: "Pricing" }];
+const MAIN = [{ href: "/repos", name: "Repositories" }, { href: "/reviews", name: "Reviews" }, ...OTHER, { href: "/account", name: "Plan & settings" }];
+const GUEST = [{ href: "/demo", name: "Sample review" }, { href: "/repos", name: "Repositories" }, ...OTHER];
+
 export default function Layout({ children }: { children: React.ReactNode }) {
     const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
     const { isLoaded, isSignedIn, user } = useSessionAuth();
+    const pathname = usePathname();
     const plan = useProfile(isSignedIn).data?.plan ?? "free";
 
     useEffect(() => {
@@ -65,22 +71,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                             </span>
                         </Link>
 
-                        <nav className="hidden md:flex items-center space-x-6">
-                            <Link href="/" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
-                                Home
-                            </Link>
-                            <Link href="/repos" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
-                                Repositories
-                            </Link>
-                            <Link href="/dashboard" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
-                                Dashboard
-                            </Link>
-                            <Link href="/history" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
-                                History
-                            </Link>
-                            <Link href="/pricing" className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors">
-                                Pricing
-                            </Link>
+                        <nav className="hidden md:flex items-center space-x-3 lg:space-x-6 whitespace-nowrap">
+                            {(isSignedIn ? MAIN : GUEST).map(({ href, name }) => (
+                                <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined} className="text-sm font-medium text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors aria-[current=page]:text-gray-900 dark:aria-[current=page]:text-white">
+                                    {name}
+                                </Link>
+                            ))}
 
                             <div className="h-6 w-px bg-gray-200 dark:bg-gray-800 mx-1" />
 
@@ -143,14 +139,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                 </div>
 
                 <nav className="p-4 space-y-1">
-                    {['Home', 'Repositories', 'Dashboard', 'Pricing', 'History'].map((item) => (
+                    {(isSignedIn ? MAIN : GUEST).map(({ href, name }) => (
                         <Link
-                            key={item}
-                            href={item === 'Home' ? '/' : `/${item.toLowerCase()}`}
+                            key={href}
+                            href={href}
                             className="flex items-center text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors py-3 px-4 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 font-medium"
                             onClick={() => setMobileMenuOpen(false)}
                         >
-                            {item}
+                            {name}
                         </Link>
                     ))}
 
@@ -206,8 +202,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                                 </div>
                                 <span className="text-xl font-bold text-gray-900 dark:text-white tracking-tight">ClarityCode</span>
                             </div>
-                            <p className="text-sm text-gray-500 dark:text-gray-400">AI-Powered Repository Insights & Quality Analysis</p>
+                            <p className="text-sm text-gray-500 dark:text-gray-400">See what changed. Fix one issue at a time.</p>
                         </div>
+
+                        <nav aria-label="More" className="flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-gray-600 dark:text-gray-400">
+                            {[["/demo", "Sample review"], ["/guides", "Guides"], ["/pricing", "Pricing"], ["/plans", "Compare plans"]].map(([href, name]) => <Link key={href} href={href} className="hover:underline">{name}</Link>)}
+                        </nav>
 
                         <div className="flex items-center gap-6">
                             <span className="text-sm text-gray-500 dark:text-gray-400">

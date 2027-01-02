@@ -10,7 +10,8 @@ import ShareModal from "./components/ShareModal";
 import { StatsGrid } from "./components/StatsGrid";
 import { Card, CardContent } from "./components/Card";
 import { useRouter } from "next/navigation";
-import { Sparkles, Share2, RotateCcw } from "lucide-react";
+import Link from "next/link";
+import { Sparkles, Share2, RotateCcw, ScanSearch } from "lucide-react";
 import { useSessionAuth } from "@/app/lib/use-session-auth";
 import { errorMessage } from "@/app/lib/errors";
 
@@ -30,6 +31,8 @@ export default function HomePage() {
   const router = useRouter();
   const { isSignedIn, isLoaded, user } = useSessionAuth();
   const started = useRef(false);
+  /** Number of the newest search. An older answer that arrives late is ignored. */
+  const search = useRef(0);
 
   const [data, setData] = useState<GitHubData | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | { error: string } | null>(null);
@@ -42,6 +45,7 @@ export default function HomePage() {
      🔥 CORE FETCH (AUTH AWARE)
   =============================== */
   const fetchGithubData = async (username: string, includePrivate = false) => {
+    const current = ++search.current;
     setLoading(true);
     setError(null);
     setAnalysis(null);
@@ -57,6 +61,7 @@ export default function HomePage() {
       });
 
       const result = await res.json();
+      if (current !== search.current) return;
       if (!res.ok) throw new Error(result.error);
 
       const payload = {
@@ -71,10 +76,11 @@ export default function HomePage() {
 
       fetchProfileAnalysis(payload);
     } catch (err: unknown) {
+      if (current !== search.current) return;
       setError(errorMessage(err, "User not found or GitHub API error"));
       setData(null);
     } finally {
-      setLoading(false);
+      if (current === search.current) setLoading(false);
     }
   };
 
@@ -82,6 +88,7 @@ export default function HomePage() {
      🤖 AI ANALYSIS
   =============================== */
   const fetchProfileAnalysis = async (githubData: GitHubData) => {
+    const current = search.current;
     setAiLoading(true);
     try {
       const res = await fetch("/api/profile-analysis", {
@@ -96,6 +103,7 @@ export default function HomePage() {
       });
 
       const result = await res.json();
+      if (current !== search.current) return;
       if (!res.ok || !result.analysis) throw new Error(result.error || "AI analysis failed");
       const updated = { ...githubData, analysis: result.analysis };
 
@@ -103,9 +111,9 @@ export default function HomePage() {
       setData(updated);
       localStorage.setItem("githubData", JSON.stringify(updated));
     } catch (err: unknown) {
-      setAnalysis({ error: errorMessage(err, "AI analysis failed") });
+      if (current === search.current) setAnalysis({ error: errorMessage(err, "AI analysis failed") });
     } finally {
-      setAiLoading(false);
+      if (current === search.current) setAiLoading(false);
     }
   };
 
@@ -153,6 +161,8 @@ export default function HomePage() {
   };
 
   const handleReset = () => {
+    search.current++;
+    setAiLoading(false);
     localStorage.removeItem("githubData");
     setData(null);
     setAnalysis(null);
@@ -183,14 +193,30 @@ export default function HomePage() {
             </div>
           </div>
 
-          <h1 className="text-5xl font-bold mb-4 text-gray-900 dark:text-white">
-            <span className="text-transparent bg-clip-text bg-linear-to-r from-emerald-500 to-blue-600">ClarityCode</span>
-          </h1>
+          <h1 className="text-4xl sm:text-5xl font-bold mb-4 text-gray-900 dark:text-white">See what changed. Fix one issue at a time.</h1>
 
-          <p className="text-gray-500 dark:text-gray-400 mb-10 text-lg">
-            AI-powered GitHub profile analysis with recruiter-grade insights
+          <p className="text-gray-600 dark:text-gray-300 mb-8 text-lg">
+            Review the evidence and the exact diff before anything touches GitHub.
           </p>
 
+          <div className="flex flex-wrap justify-center gap-3">
+          <Link href="/demo" className="inline-flex items-center px-6 py-3 bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg transition-colors">Try a sample review</Link>
+          {isSignedIn ? (
+            <Link href="/repos" className="inline-flex items-center gap-2 px-6 py-3 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-800 font-semibold rounded-lg transition-colors">
+              <ScanSearch className="w-5 h-5" /> Scan my repository
+            </Link>
+          ) : (
+            <a href="/api/auth/github/start?next=/repos" className="inline-flex items-center gap-2 px-6 py-3 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white hover:bg-gray-100 dark:hover:bg-gray-800 font-semibold rounded-lg transition-colors">
+              <ScanSearch className="w-5 h-5" /> Scan my repository
+            </a>
+          )}
+          </div>
+          <p className="mt-4 mb-12 text-sm text-gray-500 dark:text-gray-400 max-w-2xl mx-auto">
+            The sample needs no sign-in. To scan your own code you sign in with GitHub, which asks for read and write access to your repositories.
+            ClarityCode changes nothing on GitHub until you create a pull request. Parts of your code are sent to an AI provider for some features. You can disconnect at any time in Plan &amp; settings.
+          </p>
+
+          <h2 id="profile-review" className="mb-4 text-lg font-semibold text-gray-900 dark:text-white">Or review a GitHub profile, without signing in</h2>
           <SearchBar onSearch={handleSearch} loading={loading} />
 
           {error && <p className="text-red-500 mt-6 font-medium">{error}</p>}

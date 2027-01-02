@@ -1,8 +1,21 @@
 import { Octokit } from 'octokit';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createAdminClient } from '@/app/lib/supabase';
 import { getSessionUser } from '@/app/lib/auth-server';
 import { decryptToken } from '@/app/lib/token-crypto';
 import { createClient } from '@/lib/supabase/server';
+
+/** The saved GitHub token of one person. Also used by background work, which has no session. */
+export async function readGitHubToken(supabase: SupabaseClient, userId: string): Promise<string | null> {
+  const { data: identity } = await supabase
+    .from('github_identities')
+    .select('access_token')
+    .eq('user_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return decryptToken(identity?.access_token);
+}
 
 export async function getGitHubTokenForCurrentUser() {
   const sessionUser = await getSessionUser();
@@ -14,15 +27,7 @@ export async function getGitHubTokenForCurrentUser() {
 
   const admin = createAdminClient();
 
-  const { data: identity } = await admin
-    .from('github_identities')
-    .select('access_token')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  let token = decryptToken(identity?.access_token);
+  let token = await readGitHubToken(admin, userId);
 
   if (!token) {
     try {
@@ -45,6 +50,15 @@ export async function getGitHubTokenForCurrentUser() {
   }
 
   return { userId, token, error: null as null };
+}
+
+/**
+ * GitHub limits each user. Octokit would otherwise put the writes of all users of this server into one queue,
+ * with up to three seconds between two of them.
+ */
+export function octokitFor(auth: string, userId: string) {
+  const retryOnce = (_seconds: number, _options: object, _octokit: unknown, retryCount: number) => retryCount === 0;
+  return new Octokit({ auth, throttle: { id: userId, onRateLimit: retryOnce, onSecondaryRateLimit: retryOnce } });
 }
 
 export async function getOctokitForCurrentUser() {
@@ -79,6 +93,6 @@ export async function getOctokitForCurrentUser() {
     error: null,
     userId: tokenResult.userId,
     token: tokenResult.token,
-    octokit: new Octokit({ auth: tokenResult.token }),
+    octokit: octokitFor(tokenResult.token, tokenResult.userId),
   };
 }

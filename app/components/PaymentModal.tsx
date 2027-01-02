@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { X, CreditCard, Check } from "lucide-react";
-import { PLAN_NAMES, PLAN_PERIOD_DAYS, formatPrice, type PlanKey } from "@/app/lib/plans";
+import { getScanLimits } from "@/app/lib/scanner/scanConfig";
+import { PLAN_LIMITS, PLAN_NAMES, PLAN_PERIOD_DAYS, formatPrice, type PlanKey } from "@/app/lib/plans";
 import { PAYMENT_MESSAGES, blocksCheckout, isBusy, type PaymentPhase } from "@/app/lib/use-payment-confirmation";
 import { planChanged } from "@/app/lib/use-profile";
 
@@ -11,6 +13,11 @@ interface PaymentModalProps {
     planKey: PlanKey;
     /** The user already has this plan and adds more days to it. */
     renewing: boolean;
+    currentPlan: PlanKey | null;
+    /** End of the plan the user has now. */
+    endsAt: string | null;
+    /** Page to go on with after paying. */
+    returnTo: string | null;
     /** State of the order being confirmed, owned by the page. */
     phase: PaymentPhase;
     onApproved: (orderId: string) => Promise<PaymentPhase>;
@@ -27,16 +34,15 @@ const FEATURES: Record<PlanKey, string[]> = {
     free: [],
     pro: [
         "Unlimited repository scans",
-        "Bug detection & security scanning",
-        "20 README generations/month",
-        "PR draft creation",
+        "Bug and security results",
+        "Fix pull requests that you check first",
+        "Full scan history",
+        `${PLAN_LIMITS.pro.readme_generation} README generations a month`,
     ],
     pro_plus: [
-        "Unlimited repository scans",
-        "Unlimited bug & security scanning",
+        "Everything in Pro",
+        `Up to ${getScanLimits("pro_plus").maxFiles} files per scan, instead of ${getScanLimits("pro").maxFiles}`,
         "Unlimited README generations",
-        "Auto-publish PRs to GitHub",
-        "Priority support",
     ],
 };
 
@@ -73,7 +79,7 @@ const TONE_CLASSES = {
     info: "bg-white/10 text-gray-200",
 };
 
-export default function PaymentModal({ onClose, planKey, renewing, phase, onApproved }: PaymentModalProps) {
+export default function PaymentModal({ onClose, planKey, renewing, currentPlan, endsAt, returnTo, phase, onApproved }: PaymentModalProps) {
     const [step, setStep] = useState<CheckoutStep>("loading");
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [notice, setNotice] = useState<{ tone: keyof typeof TONE_CLASSES; text: string } | null>(null);
@@ -194,6 +200,11 @@ export default function PaymentModal({ onClose, planKey, renewing, phase, onAppr
         : step === "creating" ? { tone: "info" as const, text: "Creating your order." }
             : step === "awaiting" ? { tone: "info" as const, text: "Waiting for you to finish in the PayPal window." }
                 : notice;
+    const [opened] = useState(() => Date.now());
+    const day = (time: number) => new Date(time).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    const renewsFrom = renewing && endsAt ? new Date(endsAt).getTime() : null;
+    const until = day((renewsFrom ?? opened) + PLAN_PERIOD_DAYS * 86_400_000);
+    const replaced = !renewing && !isFree && currentPlan && currentPlan !== "free" && endsAt;
     const hideButtons = blocksCheckout(phase) || finished;
 
     return (
@@ -253,7 +264,9 @@ export default function PaymentModal({ onClose, planKey, renewing, phase, onAppr
                         </p>
                     )}
 
-                    {finished ? (
+                    {finished && returnTo ? (
+                        <Link href={returnTo} className="block w-full text-center bg-emerald-700 hover:bg-emerald-800 text-white py-4 rounded-lg font-semibold">Go back to where you were</Link>
+                    ) : finished ? (
                         <button
                             onClick={onClose}
                             className="w-full bg-linear-to-r from-purple-500 to-pink-500 text-white py-4 rounded-lg font-semibold hover:shadow-lg hover:shadow-purple-500/50 transition-all"
@@ -288,8 +301,9 @@ export default function PaymentModal({ onClose, planKey, renewing, phase, onAppr
                     )}
 
                     {!isFree && !finished && (
-                        <p className="text-xs text-gray-400 text-center mt-4">
-                            One payment for {PLAN_PERIOD_DAYS} days{renewing ? ", added to the days you have left" : ", starting today"}. You will not be charged again automatically. Pay with PayPal or a debit or credit card.
+                        <p className="text-xs text-gray-300 text-center mt-4">
+                            {replaced && <span className="block mb-2 text-yellow-200">Your {PLAN_NAMES[currentPlan]} days until {day(new Date(endsAt).getTime())} are replaced, not added. To use them first, upgrade after that day.</span>}
+                            One payment for {PLAN_PERIOD_DAYS} days{renewing ? ", added to the days you have left" : ", starting today"}. Your access ends on {until}. You will not be charged again automatically. Pay with PayPal or a debit or credit card.
                         </p>
                     )}
                 </div>
